@@ -67,5 +67,18 @@ try{
  // Verify normal navigation retains access, and revocation removes it.
  await activity({type:"libraryRevoke"});await page.reload();
  await page.getByRole("heading",{name:"Connect your browser"}).waitFor();
- console.log("Chromium verified automatic pairing, persistent browser session, real website agenda creation, signed Activity load, archived voting record and revocation. No live production data was touched.");
+ assert.equal(await page.locator('input[type="password"]').count(),0);
+ await page.getByRole("button",{name:"Request browser access"}).click();
+ await page.getByText("Waiting for approval. This page will connect automatically.").waitFor();
+ const requestLabel=await page.locator(".ms-connection-label").textContent();
+ const {connections}=await activity({type:"libraryConnections"});
+ assert.equal(connections.length,1);assert.equal(connections[0].label,requestLabel);
+ assert.equal(await page.evaluate(()=>localStorage.getItem("evw-private-library-v1")),null);
+ await activity({type:"libraryApprove",id:connections[0].id});
+ await page.getByRole("button",{name:"New meeting",exact:false}).waitFor();
+ await page.reload();await page.getByRole("button",{name:"New meeting",exact:false}).waitFor();
+ assert.match(await page.evaluate(()=>localStorage.getItem("evw-private-library-v1")),/^[a-f0-9]{48}$/);
+ await activity({type:"libraryRevoke"});await page.reload();
+ await page.getByRole("button",{name:"Request browser access"}).waitFor();
+ console.log("Chromium verified automatic link, direct browser request and signed Discord approval without code entry, persistent access, meeting creation, signed Activity load, record retrieval and revocation.");
 }finally{await context?.close();await browser?.close();await new Promise(r=>server.close(r));await mf.dispose();}
