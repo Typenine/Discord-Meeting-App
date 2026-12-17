@@ -98,7 +98,7 @@ function closeVote(s) {
 }
 export function publicState(s,claims,now=Date.now()) {
   const {vote,members,memberSalt,...rest}=s;
-  return {...rest,serverNow:now,isHost:claims.host,myTeam:claims.team??null,attendance:attendance(s,now),vote:vote?{...aggregate(vote),myVote:vote.ballots[claims.team]??null}:null};
+  return {...rest,serverNow:now,isHost:claims.host,myTeam:claims.team??null,isTestServer:!!claims.isTestServer,attendance:attendance(s,now),vote:vote?{...aggregate(vote),myVote:vote.ballots[claims.team]??null}:null};
 }
 // A pure reducer. Only per-room pseudonyms for an open vote are stored. Closing a vote
 // discards all individual ballots. No attendance history or names are recorded.
@@ -164,7 +164,7 @@ export class DiscordMeetingRoom {
       if(s.vote&&s.vote.salt){closeVote(s);dirty=true;}
       const member=s.memberSalt?await voteIdentity(s.memberSalt,claims.user):null;
       const entry=member?s.members?.[member]:null;
-      const actor={host:claims.host,member,team:entry?.team??null};
+      const actor={host:claims.host,member,team:entry?.team??null,isTestServer:claims.guild==="1199011942854049956"};
       if(entry&&now-entry.seenAt>=30000){entry.seenAt=now;dirty=true;}
       const error=applyAction(s,actor,action,now);
       if(error)return {error,status:error==="host_only"?403:409};
