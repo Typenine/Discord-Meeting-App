@@ -207,9 +207,9 @@ export function applyAction(s,claims,a,now=Date.now()) {
   s.revision++;return null;
 }
 export class DiscordMeetingRoom {
-  constructor(state) {this.state=state;}
+  constructor(state,env) {this.state=state;this.env=env;}
   async fetch(request) {
-    if(new URL(request.url).pathname==="/library")return handleLibraryStorage(this.state.storage,await request.json());
+    if(new URL(request.url).pathname==="/library")return handleLibraryStorage(this.state.storage,await request.json(),this.env?.MEETING_PIN_SETUP_DIGEST);
     const {claims,action}=await request.json();
     // Transaction prevents concurrent vote updates from overwriting one another.
     const outcome=await this.state.storage.transaction(async tx=>{
