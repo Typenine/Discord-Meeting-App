@@ -10,9 +10,14 @@ HOST_USER_IDS = "319255380074954753"
 
 [durable_objects]
 bindings = [
-  { name = "MEETING_ROOM", class_name = "MeetingRoom" }
+  { name = "MEETING_ROOM", class_name = "MeetingRoom" },
+  { name = "DISCORD_MEETING_ROOM", class_name = "DiscordMeetingRoom" }
 ]
 
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["MeetingRoom"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["DiscordMeetingRoom"]
