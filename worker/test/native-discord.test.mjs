@@ -100,3 +100,29 @@ test("meeting studio imports preserve suggestion ID and prepared question",()=>{
  assert.equal(applyAction(s,host,{type:"disposition",id:s.agenda[0].id,value:"ballot"}),null);
  assert.equal(s.agenda[0].disposition,"ballot");
 });
+
+test("direct ballot append preserves current agenda and running timer, and deduplicates proposals",()=>{
+ const s=state(),proposal="01234567-89ab-cdef-0123-456789abcdef",otherProposal="12345678-89ab-cdef-0123-456789abcdef";
+ applyAction(s,host,{type:"add",item:{title:"Opening remarks",duration:300}});
+ const activeId=s.activeId;
+ applyAction(s,host,{type:"start"},1000);
+ const timer={...s.timer};
+ const items=[{title:"Motion A",suggestionId:proposal,duration:600,onBallot:true},{title:"Motion A",suggestionId:proposal,duration:600,onBallot:true},{title:"Motion B",suggestionId:otherProposal,duration:600,onBallot:true}];
+ assert.equal(applyAction(s,member,{type:"appendBallot",items}),"host_only");
+ assert.equal(applyAction(s,host,{type:"appendBallot",items}),null);
+ assert.equal(s.agenda.length,3);
+ assert.equal(s.activeId,activeId);
+ assert.deepEqual(s.timer,timer);
+ assert.equal(applyAction(s,host,{type:"appendBallot",items}),null);
+ assert.equal(s.agenda.length,3);
+ assert.equal(s.agenda[1].suggestionId,proposal);
+});
+test("direct ballot import requires verified host before external request",async()=>{
+ const {env,req}=await signedFixture();
+ const signed=await req({user_id:"123456789012345690"});
+ const request=new Request(signed.url,{method:"POST",headers:signed.headers,body:JSON.stringify({type:"importUpcomingBallot",instanceId:"test-instance"})});
+ assert.equal((await handleNativeDiscord(request,env)).status,403);
+ const valid=await req();
+ const internal=new Request(valid.url,{method:"POST",headers:valid.headers,body:JSON.stringify({type:"appendBallot",instanceId:"test-instance",items:[]})});
+ assert.equal((await handleNativeDiscord(internal,env)).status,400);
+});
