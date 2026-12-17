@@ -1,4 +1,5 @@
 import {test} from "node:test";
+import {createHash} from "node:crypto";
 import assert from "node:assert/strict";
 import {resolve} from "node:path";
 import {fileURLToPath} from "node:url";
@@ -7,6 +8,7 @@ import {createLibraryGateway} from "../../client/api/meeting-library.js";
 
 const root=fileURLToPath(new URL("../../",import.meta.url));
 const SITE="https://discord-meeting-app.vercel.app";
+const setupToken="a".repeat(64),testPin="482631",setupDigest=createHash("sha256").update(setupToken).digest("hex");
 const APP="1467595700689703012", GUILD="1199011942854049956";
 const HOST="123456789012345681", MEMBER="123456789012345690", SECOND="123456789012345691";
 const CHANNEL="123456789012345682";
@@ -19,7 +21,7 @@ test("real Worker runtime: browser and signed Activity share plans, meetings and
   modules:true, modulesRoot:root, scriptPath:resolve(root,"worker/src/index.mjs"),
   modulesRules:[{type:"ESModule",include:["**/*.mjs","**/*.js"]}],
   compatibilityDate:"2025-01-01",
-  bindings:{DISCORD_CLIENT_ID:APP,DISCORD_PUBLIC_KEY:publicKey,DISCORD_GUILD_IDS:GUILD,HOST_USER_IDS:HOST},
+  bindings:{DISCORD_CLIENT_ID:APP,DISCORD_PUBLIC_KEY:publicKey,DISCORD_GUILD_IDS:GUILD,HOST_USER_IDS:HOST,MEETING_PIN_SETUP_DIGEST:setupDigest},
   durableObjects:{DISCORD_MEETING_ROOM:{className:"DiscordMeetingRoom",useSQLite:true},MEETING_ROOM:{className:"MeetingRoom",useSQLite:true}}
  });
  try{
@@ -40,12 +42,10 @@ test("real Worker runtime: browser and signed Activity share plans, meetings and
   assert.equal((await browser({type:"list"})).status,401);
   assert.equal((await browser({type:"list"},null,"https://other.test")).status,403);
   assert.equal((await activity({type:"libraryList"},MEMBER)).status,403);
-  assert.equal((await activity({type:"libraryPair"},MEMBER)).status,403);
   assert.equal((await ok(await activity({type:"read"},MEMBER))).waiting,true);
   const hostState=await ok(await activity({type:"read"}));assert.equal(hostState.state.isHost,true);
-  const pair=await ok(await activity({type:"libraryPair"}));
-  const pairing=await browser({type:"pair",code:pair.code});assert.equal(pairing.headers.get("Access-Control-Allow-Origin"),SITE);
-  const {token}=await ok(pairing);assert.equal((await browser({type:"pair",code:pair.code})).status,403);
+  const {token}=await ok(await browser({type:"setupPin",setupToken,pin:testPin}));
+  assert.equal((await browser({type:"setupPin",setupToken,pin:testPin})).status,409);
   // Exercise the same-origin website gateway against the same real Worker.
   const gateway=createLibraryGateway((url,init)=>mf.dispatchFetch(origin+new URL(url).pathname,init));
   async function viaWebsite(action,credential,site=SITE){
@@ -57,10 +57,7 @@ test("real Worker runtime: browser and signed Activity share plans, meetings and
   }
   assert.equal((await viaWebsite({type:"list"})).status,401);
   assert.equal((await viaWebsite({type:"list"},token,"https://untrusted.test")).status,403);
-  const gatewayCode=await ok(await activity({type:"libraryPair"}));
-  const browserAuth=await ok(await viaWebsite({type:"pair",code:gatewayCode.code}));
-  assert.equal(browserAuth.expiresAt,null);
-  assert.equal((await viaWebsite({type:"pair",code:gatewayCode.code})).status,403);
+  const browserAuth=await ok(await viaWebsite({type:"signIn",pin:testPin}));
   assert.equal((await viaWebsite({type:"list"},browserAuth.token)).status,200);
   const suggestionId=crypto.randomUUID();
   const initialPlan={title:"Integration verification",date:"2027-02-01",items:[{id:crypto.randomUUID(),title:"Rule proposal",duration:600,notes:"Discussion notes",category:"Rules",suggestionId,onBallot:true,preparedVote:{question:"Advance proposal?",options:["Yes","No","Abstain"]}},{id:crypto.randomUUID(),title:"Closing",duration:120}]};
@@ -100,10 +97,11 @@ test("real Worker runtime: browser and signed Activity share plans, meetings and
   assert.equal(JSON.stringify(record).includes(MEMBER),false);
   await ok(await activity({type:"libraryArchive"}));
   assert.equal((await ok(await browser({type:"list"},token))).records.length,1);
-  // Reverse direction: a plan created by the Activity is visible in the paired browser.
+  // Reverse direction: a plan created by the Activity is visible in the signed-in browser.
   const savedFromDiscord=await ok(await activity({type:"librarySave",plan:{title:"Created inside Discord",items:[{title:"Topic",duration:180}]}}));
   const fromActivity=await ok(await browser({type:"get",id:savedFromDiscord.plan.id},token));assert.equal(fromActivity.plan.title,"Created inside Discord");
-  await ok(await activity({type:"libraryRevoke"}));
+  await ok(await browser({type:"logout"},token));
+  await ok(await viaWebsite({type:"logout"},browserAuth.token));
   assert.equal((await browser({type:"list"},token)).status,401);
   assert.equal((await viaWebsite({type:"list"},browserAuth.token)).status,401);
  }finally{await mf.dispose();}
