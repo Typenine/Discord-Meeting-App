@@ -235,7 +235,7 @@ test("browser library rejects untrusted origins and cannot inject host access",a
 });
 test("signed ordinary participants cannot list or load the private library",async()=>{
  const {env,req}=await signedFixture();const signed=await req({user_id:"123456789012345690"});
- for(const type of ["libraryList","libraryPair","libraryLoad","librarySave","libraryArchive","libraryRevoke"]){
+ for(const type of ["libraryList","libraryPair","libraryLoad","librarySave","libraryArchive","libraryRevoke","libraryConnections","libraryApprove","libraryReject"]){
   const request=new Request(signed.url,{method:"POST",headers:signed.headers,body:JSON.stringify({type,instanceId:"test-instance"})});
   assert.equal((await handleNativeDiscord(request,env)).status,403);
  }
@@ -266,4 +266,26 @@ test("paired browser remains authorized after a year, including legacy sessions;
   await call({host:true,action:{type:"revoke"}});
   assert.equal((await call({token:fresh.token,action:{type:"list"}})).status,401);
  }finally{Date.now=original;}
+});
+
+test("browser request requires verified host approval, expires, and can be revoked",async()=>{
+ const {storage}=memoryLibrary();const call=body=>handleLibraryStorage(storage,body);
+ const first="a".repeat(48),second="b".repeat(48),third="c".repeat(48);
+ const begin=await (await call({token:first,action:{type:"beginConnection"}})).json();assert.equal(begin.connected,false);
+ assert.equal((await call({token:first,action:{type:"list"}})).status,401);
+ assert.equal((await call({token:second,action:{type:"connectionStatus"}})).status,404);
+ const {connections}=await (await call({host:true,action:{type:"listConnections"}})).json();
+ assert.equal(connections[0].label,begin.label);assert.notEqual(connections[0].id,first);
+ assert.equal((await call({token:first,action:{type:"approveConnection",id:connections[0].id}})).status,403);
+ await call({host:true,action:{type:"approveConnection",id:connections[0].id}});
+ assert.equal((await (await call({token:first,action:{type:"connectionStatus"}})).json()).connected,true);
+ assert.equal((await call({token:first,action:{type:"list"}})).status,200);
+ await call({token:second,action:{type:"beginConnection"}});
+ const pending=await (await call({host:true,action:{type:"listConnections"}})).json();
+ await call({host:true,action:{type:"rejectConnection",id:pending.connections[0].id}});
+ assert.equal((await call({token:second,action:{type:"connectionStatus"}})).status,404);
+ await call({token:third,action:{type:"beginConnection"}});
+ const old=Date.now;try{const now=old();Date.now=()=>now+11*60000;assert.equal((await call({token:third,action:{type:"connectionStatus"}})).status,404);}finally{Date.now=old;}
+ await call({host:true,action:{type:"revoke"}});
+ assert.equal((await call({token:first,action:{type:"list"}})).status,401);
 });
