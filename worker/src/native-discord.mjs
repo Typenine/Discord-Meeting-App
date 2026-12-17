@@ -1,95 +1,58 @@
-// Private Discord Activity path. No durable Discord account IDs or OAuth tokens.
-const API = "https://discord.com/api/v10";
-const TTL = 30 * 60 * 1000;
+// Discord proxy authentication: no bot token, OAuth flow or persistent member accounts.
 const ROOM_TTL = 24 * 60 * 60 * 1000;
 const enc = new TextEncoder();
 const dec = new TextDecoder();
-const b64 = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-const unb64 = value => Uint8Array.from(atob(value.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(value.length / 4) * 4, "=")), c => c.charCodeAt(0));
-const reply = (data, status = 200) => new Response(JSON.stringify(data), {status, headers:{"Content-Type":"application/json", "Cache-Control":"no-store"}});
-const fail = (error, status = 400) => reply({error}, status);
-const snowflake = value => typeof value === "string" && /^\d{16,22}$/.test(value);
-const roomInstance = value => typeof value === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(value);
-const str = (value, max) => typeof value === "string" ? value.trim().slice(0,max) : "";
-const allowedHosts = env => String(env.HOST_USER_IDS || "").split(",").map(s=>s.trim()).filter(snowflake);
-async function key(env) {
-  return crypto.subtle.importKey("raw", enc.encode("evw-native-v1:" + env.DISCORD_CLIENT_SECRET), {name:"HMAC", hash:"SHA-256"}, false, ["sign","verify"]);
+const hex = bytes => Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,"0")).join("");
+const unb64 = value => Uint8Array.from(atob(value),c=>c.charCodeAt(0));
+const reply = (data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"Content-Type":"application/json","Cache-Control":"no-store"}});
+const fail = (error,status=400)=>reply({error},status);
+const snowflake = value=>typeof value==="string" && /^\d{16,22}$/.test(value);
+const roomInstance = value=>typeof value==="string" && /^[A-Za-z0-9_-]{1,200}$/.test(value);
+const str = (value,max)=>typeof value==="string"?value.trim().slice(0,max):"";
+const ids = value=>String(value||"").split(",").map(s=>s.trim()).filter(snowflake);
+const allowedHosts = env=>ids(env.HOST_USER_IDS);
+const allowedGuilds = env=>ids(env.DISCORD_GUILD_IDS||env.DISCORD_GUILD_ID);
+function configured(env){
+  return snowflake(env.DISCORD_CLIENT_ID)&&allowedGuilds(env).length>0&&allowedHosts(env).length>0&&/^[a-fA-F0-9]{64}$/.test(env.DISCORD_PUBLIC_KEY||"");
 }
-async function mac(k, value) {return b64(await crypto.subtle.sign("HMAC",k,enc.encode(value)));}
-async function readClaims(request, env) {
-  const token = request.headers.get("Authorization")?.match(/^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/)?.[1];
-  if (!token || token.length > 2048) return null;
+export async function verifyProxy(request,env,now=Math.floor(Date.now()/1000)){
   try {
-    const [payload, sig] = token.split(".");
-    if (!await crypto.subtle.verify("HMAC",await key(env),unb64(sig),enc.encode("session:"+payload))) return null;
-    const claims = JSON.parse(dec.decode(unb64(payload)));
-    if (!/^[A-Za-z0-9_-]{43}$/.test(claims.room) || !/^[A-Za-z0-9_-]{43}$/.test(claims.voter) || typeof claims.host !== "boolean" || !Number.isFinite(claims.exp) || claims.exp <= Date.now()) return null;
-    return claims;
-  } catch {return null;}
+    const sig=request.headers.get("X-Signature-Ed25519");
+    const timestamp=request.headers.get("X-Signature-Timestamp");
+    const payload=request.headers.get("X-Discord-Proxy-Payload");
+    if(!sig||!timestamp||!payload||sig.length>128||payload.length>8192)return null;
+    const bytes=unb64(payload),signature=unb64(sig);
+    if(signature.length!==64)return null;
+    const rawKey=Uint8Array.from(env.DISCORD_PUBLIC_KEY.match(/../g),v=>parseInt(v,16));
+    const k=await crypto.subtle.importKey("raw",rawKey,{name:"Ed25519"},false,["verify"]);
+    if(!await crypto.subtle.verify("Ed25519",k,signature,bytes))return null;
+    const p=JSON.parse(dec.decode(bytes));
+    if(!Number.isInteger(p.created_at)||!Number.isInteger(p.expires_at)||String(p.created_at)!==timestamp||p.created_at>now+60||p.expires_at<=now||p.expires_at<=p.created_at||p.expires_at-p.created_at>43200)return null;
+    if(p.application_id!==env.DISCORD_CLIENT_ID||!snowflake(p.user_id)||!snowflake(p.guild_id)||!snowflake(p.channel_id)||!allowedGuilds(env).includes(p.guild_id))return null;
+    return {user:p.user_id,guild:p.guild_id,channel:p.channel_id,host:allowedHosts(env).includes(p.user_id),expiresAt:p.expires_at*1000};
+  }catch{return null;}
 }
-async function discordGet(path, token, kind) {
-  const res = await fetch(API+path,{headers:{Authorization:kind+" "+token, "Cache-Control":"no-store"}});
-  if (!res.ok) return null;
-  return res.json();
+async function voteIdentity(salt,user){
+  const k=await crypto.subtle.importKey("raw",enc.encode(salt),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+  return hex(await crypto.subtle.sign("HMAC",k,enc.encode(user)));
 }
-const allowedGuilds = env => String(env.DISCORD_GUILD_IDS || env.DISCORD_GUILD_ID || "").split(",").map(s=>s.trim()).filter(snowflake);
-function configured(env) {
-  return snowflake(env.DISCORD_CLIENT_ID) && allowedGuilds(env).length > 0 && (!env.DISCORD_MEMBER_ROLE_ID || snowflake(env.DISCORD_MEMBER_ROLE_ID)) &&
-    !!env.DISCORD_CLIENT_SECRET && !!env.DISCORD_BOT_TOKEN && allowedHosts(env).length > 0;
-}
-async function authorize(body, env) {
-  if (!roomInstance(body.instanceId)) return fail("invalid_activity");
-  let access = null;
-  if (typeof body.code === "string" && body.code.length <= 2048) {
-    const res = await fetch("https://discord.com/api/oauth2/token",{
-      method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},
-      body:new URLSearchParams({client_id:env.DISCORD_CLIENT_ID,client_secret:env.DISCORD_CLIENT_SECRET,grant_type:"authorization_code",code:body.code})
-    });
-    if (!res.ok) return fail("discord_authorization_failed",401);
-    const data = await res.json();
-    access = data.access_token;
-  } else if (typeof body.accessToken === "string" && body.accessToken.length <= 2048) {
-    access = body.accessToken;
-  }
-  if (!access) return fail("discord_authorization_required",401);
-  // Validate the issuing application and identity using Discord, not the browser.
-  const auth = await discordGet("/oauth2/@me",access,"Bearer");
-  const user = auth?.user?.id;
-  if (auth?.application?.id !== env.DISCORD_CLIENT_ID || !snowflake(user) || !auth.scopes?.includes("identify")) return fail("discord_authorization_failed",401);
-  const instance = await discordGet("/applications/"+env.DISCORD_CLIENT_ID+"/activity-instances/"+encodeURIComponent(body.instanceId),env.DISCORD_BOT_TOKEN,"Bot");
-  if (instance?.application_id !== env.DISCORD_CLIENT_ID || instance?.instance_id !== body.instanceId || !allowedGuilds(env).includes(instance?.location?.guild_id) || !instance.users?.includes(user)) return fail("join_evw_activity_first",403);
-  // A verified active instance proves the participant is in an allowed server.
-  // Optional role gating remains available for the production guild if needed.
-  if (env.DISCORD_MEMBER_ROLE_ID && instance.location.guild_id === env.DISCORD_GUILD_ID) {
-    const member = await discordGet("/guilds/"+instance.location.guild_id+"/members/"+user,env.DISCORD_BOT_TOKEN,"Bot");
-    if (!member?.roles?.includes(env.DISCORD_MEMBER_ROLE_ID)) return fail("league_members_only",403);
-  }
-  const k = await key(env);
-  const room = await mac(k,"room:"+instance.location.guild_id+":"+body.instanceId);
-  const voter = await mac(k,"voter:"+room+":"+user);
-  const claims = {room,voter,host:allowedHosts(env).includes(user),exp:Date.now()+TTL};
-  const payload = b64(enc.encode(JSON.stringify(claims)));
-  const sessionToken = payload+"."+await mac(k,"session:"+payload);
-  // Discord requires the access token for its SDK handshake. Only browser memory retains it.
-  return reply({accessToken:access,sessionToken,expiresAt:claims.exp,isHost:claims.host});
-}
-export async function handleNativeDiscord(request, env) {
-  if (request.method !== "POST") return fail("method_not_allowed",405);
-  if (!configured(env)) return fail("discord_setup_incomplete",503);
-  try {
-    const path = new URL(request.url).pathname;
-    const raw = await request.text();
-    if (raw.length > 100000) return fail("payload_too_large",413);
-    const body = JSON.parse(raw);
-    if (!body || typeof body !== "object" || Array.isArray(body)) return fail("invalid_request");
-    if (path === "/api/discord-native/session") return await authorize(body,env);
-    if (path !== "/api/discord-native/state") return fail("not_found",404);
-    const claims = await readClaims(request,env);
-    if (!claims) return fail("session_expired",401);
-    // Private Durable Object namespace; this internal endpoint is never forwarded by the standalone router.
-    const stub = env.DISCORD_MEETING_ROOM.get(env.DISCORD_MEETING_ROOM.idFromName(claims.room));
+export async function handleNativeDiscord(request,env){
+  if(request.method!=="POST")return fail("method_not_allowed",405);
+  if(!configured(env))return fail("discord_setup_incomplete",503);
+  const claims=await verifyProxy(request,env);
+  if(!claims)return fail("discord_proxy_required",401);
+  try{
+    if(new URL(request.url).pathname!=="/api/discord-native/state")return fail("not_found",404);
+    const raw=await request.text();
+    if(raw.length>100000)return fail("payload_too_large",413);
+    const body=JSON.parse(raw);
+    if(!body||typeof body!=="object"||Array.isArray(body)||!roomInstance(body.instanceId))return fail("invalid_activity");
+    // The instance ID selects a meeting within a cryptographically verified guild/channel.
+    // It is not an authorization credential. The host must create each meeting.
+    const room=hex(await crypto.subtle.digest("SHA-256",enc.encode(claims.guild+":"+claims.channel+":"+body.instanceId)));
+    const stub=env.DISCORD_MEETING_ROOM.get(env.DISCORD_MEETING_ROOM.idFromName(room));
     return await stub.fetch("https://native.internal/state",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({claims,action:body})});
-  } catch {return fail("meeting_service_unavailable",503);}
+  }catch{return fail("meeting_service_unavailable",503);}
 }
 function initial(now) {
   return {createdAt:now,expiresAt:now+ROOM_TTL,revision:0,title:"EvW League Meeting",agenda:[],activeId:null,timer:{endsAt:null,remaining:0},vote:null,results:[],ended:false};
@@ -141,7 +104,7 @@ export function applyAction(s,claims,a,now=Date.now()) {
       case "pause": if(s.timer.endsAt!==null){s.timer.remaining=Math.max(0,Math.ceil((s.timer.endsAt-now)/1000));s.timer.endsAt=null;}break;
       case "reset": s.timer={endsAt:null,remaining:active(s)?.duration||0};break;
       case "extend": if(s.timer.endsAt!==null)s.timer.endsAt+=60000;else s.timer.remaining+=60;break;
-      case "openVote": {const question=str(a.question,300),options=Array.isArray(a.options)?a.options.map(x=>str(x,100)):[];if(s.vote||s.results.length>=100||!question||options.length<2||options.length>10||options.some(o=>!o)||new Set(options).size!==options.length)return "invalid_poll";s.vote={question,options,ballots:{}};break;}
+      case "openVote": {const question=str(a.question,300),options=Array.isArray(a.options)?a.options.map(x=>str(x,100)):[];if(s.vote||s.results.length>=100||!question||options.length<2||options.length>10||options.some(o=>!o)||new Set(options).size!==options.length)return "invalid_poll";s.vote={question,options,ballots:{},salt:crypto.randomUUID()+crypto.randomUUID()};break;}
       case "closeVote":closeVote(s);break;
       case "end":closeVote(s);s.timer={endsAt:null,remaining:0};s.ended=true;break;
       default:return "unknown_action";
@@ -162,10 +125,13 @@ export class DiscordMeetingRoom {
         if(!claims.host)return {waiting:true,serverNow:now,isHost:false};
         s=initial(now);await tx.put("meeting",s);
       }
-      const error=applyAction(s,claims,action,now);
+      // Raw Discord user ID is used only in memory; ballot keys are unique to each poll.
+      const voter=s.vote ? await voteIdentity(s.vote.salt,claims.user) : null;
+      const actor={host:claims.host,voter};
+      const error=applyAction(s,actor,action,now);
       if(error)return {error,status:error==="host_only"?403:409};
       if(action.type!=="read")await tx.put("meeting",s);
-      return {state:publicState(s,claims,now),expiresAt:s.expiresAt};
+      return {state:publicState(s,actor,now),expiresAt:s.expiresAt,proxyExpiresAt:claims.expiresAt};
     });
     if(outcome.error)return fail(outcome.error,outcome.status);
     if(outcome.expiresAt && await this.state.storage.getAlarm() !== outcome.expiresAt) await this.state.storage.setAlarm(outcome.expiresAt);
