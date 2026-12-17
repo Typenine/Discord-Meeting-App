@@ -1,5 +1,9 @@
-// Private shared plan library. Browser access is paired once by an authenticated Discord host.
-const PAIR_TTL=10*60000;
+// Private shared plan library. Browser access uses an independent commissioner PIN.
+const SETUP_DIGEST="db9a8787ac3083219b36174bc36d75482ce5498d6a58a4bb081c423c9546bdff";
+const PIN_ATTEMPTS=5, PIN_WINDOW=5*60000;
+const validPin=p=>typeof p==="string"&&/^\d{4,12}$/.test(p);
+const validSetup=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
+const pinHash=async(pin,salt)=>{const enc=new TextEncoder(),k=await crypto.subtle.importKey("raw",enc.encode(pin),"PBKDF2",false,["deriveBits"]);const bits=await crypto.subtle.deriveBits({name:"PBKDF2",hash:"SHA-256",salt:enc.encode(salt),iterations:100000},k,256);return Array.from(new Uint8Array(bits),x=>x.toString(16).padStart(2,"0")).join("");};
 const SITE_ORIGINS=new Set(["https://discord-meeting-app.vercel.app","https://east-v-west.com","https://east-v-west-website.vercel.app"]);
 const token=()=>Array.from(crypto.getRandomValues(new Uint8Array(24)),x=>x.toString(16).padStart(2,"0")).join("");
 const hash=async value=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value))),x=>x.toString(16).padStart(2,"0")).join("");
@@ -53,65 +57,47 @@ export async function handleLibraryWeb(request,env){
   const raw=await request.text();if(raw.length>600000)throw Error("payload_too_large");
   const action=JSON.parse(raw);
   // Never accept the privileged host flag or record source from a browser.
-  const allowed=["pair","beginConnection","connectionStatus","cancelConnection","list","get","save","delete","getRecord","deleteRecord","logout","revoke"];
+  const allowed=["authStatus","setupPin","signIn","list","get","save","delete","getRecord","deleteRecord","logout"];
   if(!allowed.includes(action?.type))throw Error("invalid_action");
   response=await libraryCall(env,{action,token:(request.headers.get("Authorization")||"").replace(/^Bearer /,"")});
  }catch(e){response=error("library_request_failed",400);}
  return new Response(response.body,{status:response.status,headers:{...cors,"Content-Type":"application/json"}});
 }
-export async function handleLibraryStorage(storage,body){
+export async function handleLibraryStorage(storage,body,setupDigest=SETUP_DIGEST){
  const {action,host,token:sessionToken,source}=body;
  if(!action||typeof action!=="object")return error("invalid_action");
  const now=Date.now(),type=action.type;
- const pairing=type==="pair"&&validToken(action.code)?await hash(action.code):null;
+ const setupProof=type==="setupPin"&&validSetup(action.setupToken)?await hash(action.setupToken):null;
  const session=validToken(sessionToken)?await hash(sessionToken):null;
  return storage.transaction(async tx=>{
   const db=await tx.get(key)||{plans:{},records:{},sessions:{},pairs:{}};
-  // Browser credentials are persistent until logout or host revocation.
-  // Existing numeric expiry entries remain valid; do not invalidate already-paired browsers.
-  for(const [k,v] of Object.entries(db.pairs))if(v<=now)delete db.pairs[k];
-  db.connections??={};
-  for(const [k,v] of Object.entries(db.connections))if(v.expiresAt<=now)delete db.connections[k];
-  const label=id=>id.slice(0,6).toUpperCase();
-  if(type==="beginConnection"){
-   if(!session)return error("invalid_connection",400);
-   if(db.sessions[session])return json({connected:true});
-   if(!db.connections[session]&&Object.keys(db.connections).length>=8)return error("connection_limit",429);
-   db.connections[session]??={createdAt:now,expiresAt:now+PAIR_TTL};
-   await tx.put(key,db);return json({connected:false,label:label(session),expiresAt:db.connections[session].expiresAt});
+  // PIN setup is independent of Discord; old pairing and approval records are discarded.
+  if(type==="authStatus")return json({configured:!!db.pin});
+  if(type==="setupPin"){
+   if(db.pin)return error("pin_already_configured",409);
+   if(!setupProof||setupProof!==setupDigest)return error("invalid_setup",403);
+   if(!validPin(action.pin))return error("invalid_pin_format",400);
+   const salt=token(),credential=token();
+   db.pin={salt,hash:await pinHash(action.pin,salt)};
+   db.sessions={[await hash(credential)]:now};
+   delete db.pairs;delete db.connections;delete db.pinAttempts;
+   await tx.put(key,db);return json({token:credential});
   }
-  if(type==="connectionStatus"){
-   if(!session)return error("invalid_connection",400);
-   if(db.sessions[session])return json({connected:true});
-   if(!db.connections[session])return error("connection_expired",404);
-   return json({connected:false,label:label(session),expiresAt:db.connections[session].expiresAt});
+  if(type==="signIn"){
+   if(!db.pin)return error("pin_not_configured",409);
+   if(!validPin(action.pin))return error("invalid_pin",401);
+   const attempts=db.pinAttempts&&db.pinAttempts.until>now?db.pinAttempts:{count:0,until:now+PIN_WINDOW};
+   if(attempts.count>=PIN_ATTEMPTS)return error("pin_rate_limited",429);
+   const actual=await pinHash(action.pin,db.pin.salt);
+   if(actual!==db.pin.hash){db.pinAttempts={...attempts,count:attempts.count+1};await tx.put(key,db);return error("invalid_pin",401);}
+   delete db.pinAttempts;const credential=token();
+   // Keep a small number of remembered browser sessions; revoke the oldest if needed.
+   const sessions=Object.entries(db.sessions).sort((a,b)=>Number(a[1])-Number(b[1]));
+   while(sessions.length>=8){const [id]=sessions.shift();delete db.sessions[id];}
+   db.sessions[await hash(credential)]=now;
+   await tx.put(key,db);return json({token:credential});
   }
-  if(type==="cancelConnection"){
-   if(!session)return error("invalid_connection",400);
-   delete db.connections[session];delete db.sessions[session];await tx.put(key,db);return json({ok:true});
-  }
-  if(["listConnections","approveConnection","rejectConnection"].includes(type)){
-   if(!host)return error("host_only",403);
-   if(type==="listConnections")return json({connections:Object.entries(db.connections).map(([id,v])=>({id,label:label(id),createdAt:v.createdAt,expiresAt:v.expiresAt}))});
-   if(typeof action.id!=="string"||!Object.hasOwn(db.connections,action.id))return error("connection_expired",404);
-   if(type==="approveConnection"){
-    if(Object.keys(db.sessions).length>=8)return error("session_limit",409);
-    db.sessions[action.id]=true;
-   }
-   delete db.connections[action.id];await tx.put(key,db);return json({ok:true});
-  }
-  if(type==="createPair"){
-   if(!host)return error("host_only",403);
-   const code=token();db.pairs={[await hash(code)]:now+PAIR_TTL};await tx.put(key,db);
-   return json({code,expiresIn:600});
-  }
-  if(type==="pair"){
-   if(!pairing||!db.pairs[pairing])return error("invalid_pairing_code",403);
-   if(Object.keys(db.sessions).length>=8)return error("session_limit",409);
-   delete db.pairs[pairing];const credential=token();db.sessions[await hash(credential)]=true;await tx.put(key,db);
-   return json({token:credential,expiresAt:null});
-  }
-  if(!host&&(!session||!db.sessions[session]))return error("library_sign_in_required",401);
+  if(!host&&(!db.pin||!session||!Object.hasOwn(db.sessions,session)))return error("library_sign_in_required",401);
   if(type==="list")return json({plans:Object.values(db.plans).sort((a,b)=>b.updatedAt-a.updatedAt),records:Object.values(db.records).sort((a,b)=>b.completedAt-a.completedAt)});
   if(type==="get"){const plan=uuid(action.id)&&db.plans[action.id]?await tx.get("plan:"+action.id):null;return plan?json({plan}):error("not_found",404);}
   if(type==="getRecord"){const record=uuid(action.id)&&db.records[action.id]?await tx.get("record:"+action.id):null;return record?json({record}):error("not_found",404);}
@@ -140,7 +126,6 @@ export async function handleLibraryStorage(storage,body){
    await tx.put("record:"+action.id,saved);await tx.put(key,db);return json({id:action.id});
   }
   if(type==="logout"){if(session)delete db.sessions[session];await tx.put(key,db);return json({ok:true});}
-  if(type==="revoke"){db.sessions={};db.pairs={};db.connections={};await tx.put(key,db);return json({ok:true});}
   return error("invalid_action");
  });
 }
