@@ -5,7 +5,7 @@ import {resolve,extname} from "node:path";
 import {fileURLToPath} from "node:url";
 import {chromium} from "playwright";
 import {Miniflare} from "miniflare";
-import {createLibraryGateway} from "../../api/meeting-library.js";
+import {createLibraryGateway} from "../../client/api/meeting-library.js";
 const root=fileURLToPath(new URL("../../",import.meta.url));
 const SITE="https://discord-meeting-app.vercel.app";
 const APP="1467595700689703012",GUILD="1199011942854049956",HOST="123456789012345681",CHANNEL="123456789012345682";
