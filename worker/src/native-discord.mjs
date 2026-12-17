@@ -77,13 +77,13 @@ export async function handleNativeDiscord(request, env) {
     if (raw.length > 100000) return fail("payload_too_large",413);
     const body = JSON.parse(raw);
     if (!body || typeof body !== "object" || Array.isArray(body)) return fail("invalid_request");
-    if (path === "/api/discord-native/session") return authorize(body,env);
+    if (path === "/api/discord-native/session") return await authorize(body,env);
     if (path !== "/api/discord-native/state") return fail("not_found",404);
     const claims = await readClaims(request,env);
     if (!claims) return fail("session_expired",401);
     // Private Durable Object namespace; this internal endpoint is never forwarded by the standalone router.
     const stub = env.DISCORD_MEETING_ROOM.get(env.DISCORD_MEETING_ROOM.idFromName(claims.room));
-    return stub.fetch("https://native.internal/state",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({claims,action:body})});
+    return await stub.fetch("https://native.internal/state",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({claims,action:body})});
   } catch {return fail("meeting_service_unavailable",503);}
 }
 function initial(now) {
@@ -163,7 +163,7 @@ export class DiscordMeetingRoom {
       return {state:publicState(s,claims,now),expiresAt:s.expiresAt};
     });
     if(outcome.error)return fail(outcome.error,outcome.status);
-    if(outcome.expiresAt)await this.state.storage.setAlarm(outcome.expiresAt);
+    if(outcome.expiresAt && await this.state.storage.getAlarm() !== outcome.expiresAt) await this.state.storage.setAlarm(outcome.expiresAt);
     return reply(outcome);
   }
   async alarm(){await this.state.storage.deleteAll();}
