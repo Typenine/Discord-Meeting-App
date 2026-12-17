@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import {Miniflare} from "miniflare";
-import {createLibraryGateway} from "../../api/meeting-library.js";
+import {createLibraryGateway} from "../../client/api/meeting-library.js";
 
 const root=fileURLToPath(new URL("../../",import.meta.url));
 const SITE="https://discord-meeting-app.vercel.app";
