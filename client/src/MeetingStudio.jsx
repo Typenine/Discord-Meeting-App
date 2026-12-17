@@ -5,7 +5,7 @@ import "./meetingStudio.css";
 const API="https://discord-agenda-activity-worker.patrickmmcnulty62.workers.dev/api/meeting-library";
 const TOKEN_KEY="evw-private-library-v1";
 const EVW_ORIGINS=["https://east-v-west.com","https://east-v-west-website.vercel.app"];
-const EVW=EVW_ORIGINS[1];
+const EVW=EVW_ORIGINS[0];
 const blankItem=(title="")=>({id:crypto.randomUUID(),title,duration:300,category:"General",notes:"",suggestionId:null,onBallot:false,disposition:"pending",preparedVote:null});
 const blank=()=>({title:"",date:"",items:[]});
 const fmt=n=>Math.floor(n/3600)+"h "+Math.floor(n%3600/60)+"m";
@@ -21,7 +21,7 @@ function download(name,value){const url=URL.createObjectURL(new Blob([JSON.strin
 function fromFile(v){const items=Array.isArray(v)?v:v.items??v.agenda;if(!Array.isArray(items)||items.length>100)throw Error("Invalid agenda file.");return {title:v.title||v.name||"Imported meeting",date:v.date||"",items:items.map(i=>({...blankItem(),title:String(i.title||""),duration:Number(i.duration??i.durationSec??300),category:i.category||"",notes:[i.notes,i.description,i.link].filter(Boolean).join("\n").slice(0,4000),suggestionId:i.suggestionId||null,onBallot:!!i.onBallot,disposition:i.disposition||"pending",preparedVote:i.preparedVote||null}))};}
 export default function MeetingStudio(){
  const [token,setToken]=useState(stored),[code,setCode]=useState(""),[busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
- const [plans,setPlans]=useState([]),[records,setRecords]=useState([]),[draft,setDraft]=useState(null),[record,setRecord]=useState(null),[tab,setTab]=useState("plans"),[dirty,setDirty]=useState(false),[expanded,setExpanded]=useState([]),[search,setSearch]=useState(""),[undo,setUndo]=useState([]);
+ const [plans,setPlans]=useState([]),[records,setRecords]=useState([]),[draft,setDraft]=useState(null),[record,setRecord]=useState(null),[tab,setTab]=useState(()=>new URLSearchParams(location.search).get("handoff")==="record"?"records":"plans"),[dirty,setDirty]=useState(false),[expanded,setExpanded]=useState([]),[search,setSearch]=useState(""),[undo,setUndo]=useState([]);
  const [ballot,setBallot]=useState(null),[selection,setSelection]=useState([]),[drag,setDrag]=useState(null),[legacy,setLegacy]=useState([]);
  const file=useRef(null),popup=useRef(null),incoming=useRef(null),opener=useRef(null);
  const handoffMode=new URLSearchParams(location.search).get("handoff");
