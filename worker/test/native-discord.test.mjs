@@ -181,3 +181,62 @@ test("ballot bridge reaches stable website origin and preserves verified host he
    }
  }finally{globalThis.fetch=original;}
 });
+
+import {handleLibraryStorage,handleLibraryWeb,cleanPlan} from "../src/meeting-library.mjs";
+function memoryLibrary(){
+ const values=new Map();
+ const tx={get:async k=>structuredClone(values.get(k)),put:async(k,v)=>values.set(k,structuredClone(v)),delete:async k=>values.delete(k)};
+ return {values,storage:{transaction:async fn=>fn(tx)}};
+}
+test("private library pairing is single use and plans are shared with host, revocable and revision checked",async()=>{
+ const {storage,values}=memoryLibrary(),call=body=>handleLibraryStorage(storage,body);
+ const plan={title:"Annual meeting",date:"2027-02-01",items:[{title:"Opening",duration:300},{title:"Motion",duration:600,preparedVote:{question:"Approve?",options:["Yes","No"]}}]};
+ assert.equal((await call({action:{type:"list"}})).status,401);
+ assert.equal((await call({action:{type:"createPair"}})).status,403);
+ const pair=await (await call({host:true,action:{type:"createPair"}})).json();
+ const session=await (await call({action:{type:"pair",code:pair.code}})).json();
+ assert.equal((await call({action:{type:"pair",code:pair.code}})).status,403);
+ assert.equal(JSON.stringify([...values]).includes(pair.code),false);
+ assert.equal(JSON.stringify([...values]).includes(session.token),false);
+ const saved=await (await call({token:session.token,action:{type:"save",plan}})).json();
+ assert.equal(saved.plan.revision,1);
+ const list=await (await call({host:true,action:{type:"list"}})).json();
+ assert.equal(list.plans[0].itemCount,2);assert.equal(list.plans[0].duration,900);
+ assert.equal(Object.hasOwn(list.plans[0],"items"),false);
+ const got=await (await call({host:true,action:{type:"get",id:saved.plan.id}})).json();
+ assert.equal(got.plan.items[1].preparedVote.question,"Approve?");
+ assert.equal((await call({token:session.token,action:{type:"save",plan:{...saved.plan,revision:0}}})).status,409);
+ assert.equal((await call({token:session.token,action:{type:"archive",id:crypto.randomUUID(),record:{}}})).status,403);
+ await call({host:true,action:{type:"revoke"}});
+ assert.equal((await call({token:session.token,action:{type:"list"}})).status,401);
+});
+test("record archive stores aggregate results only, preserves test marker and is idempotent",async()=>{
+ const {storage}=memoryLibrary();const id=crypto.randomUUID();const action={type:"archive",id,record:{title:"Test",agenda:[{title:"Motion",duration:300}],results:[{question:"Motion?",options:["Yes","No"],tally:{0:1,1:0},ballots:{t2:0}}],members:{secret:"name"}}};
+ assert.equal((await handleLibraryStorage(storage,{host:true,source:"test",action})).status,200);
+ assert.equal((await handleLibraryStorage(storage,{host:true,source:"test",action})).status,200);
+ const {record}=await (await handleLibraryStorage(storage,{host:true,action:{type:"getRecord",id}})).json();
+ assert.equal(record.source,"test");assert.equal(record.results[0].total,1);assert.equal(Object.hasOwn(record.results[0],"ballots"),false);assert.equal(Object.hasOwn(record,"members"),false);
+ const {records}=await (await handleLibraryStorage(storage,{host:true,action:{type:"list"}})).json();assert.equal(records.length,1);
+});
+test("loading saved plans retains attendance, resets initial timer, and cannot overwrite started meeting",()=>{
+ const s=state(),plan={id:crypto.randomUUID(),title:"Annual",items:cleanPlan({title:"Annual",items:[{title:"First",duration:600,preparedVote:{question:"Proceed?",options:["Yes","No"]}}]}).items};
+ const a={host:false,member:"a"};applyAction(s,a,{type:"selectTeam",teamId:"t2"});
+ assert.equal(applyAction(s,member,{type:"loadPlan",plan}),"host_only");
+ assert.equal(applyAction(s,host,{type:"loadPlan",plan}),null);assert.equal(s.title,"Annual");assert.equal(s.timer.remaining,600);assert.equal(s.planId,plan.id);assert.equal(s.members.a.team,"t2");assert.equal(s.agenda[0].preparedVote.question,"Proceed?");
+ applyAction(s,host,{type:"start"},1000);applyAction(s,host,{type:"pause"},2000);
+ assert.equal(applyAction(s,host,{type:"loadPlan",plan}),"meeting_already_started");
+});
+test("browser library rejects untrusted origins and cannot inject host access",async()=>{
+ const {storage}=memoryLibrary();const env={DISCORD_MEETING_ROOM:{idFromName:n=>n,get:()=>({fetch:async(_url,init)=>handleLibraryStorage(storage,JSON.parse(init.body))})}};
+ const make=(origin,body)=>new Request("https://worker.test/api/meeting-library",{method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},body:JSON.stringify(body)});
+ assert.equal((await handleLibraryWeb(make("https://other.test",{type:"list"}),env)).status,403);
+ assert.equal((await handleLibraryWeb(make("https://discord-meeting-app.vercel.app",{type:"list",host:true}),env)).status,401);
+ assert.equal((await handleLibraryWeb(make("https://discord-meeting-app.vercel.app",{type:"createPair"}),env)).status,400);
+});
+test("signed ordinary participants cannot list or load the private library",async()=>{
+ const {env,req}=await signedFixture();const signed=await req({user_id:"123456789012345690"});
+ for(const type of ["libraryList","libraryPair","libraryLoad","librarySave","libraryArchive","libraryRevoke"]){
+  const request=new Request(signed.url,{method:"POST",headers:signed.headers,body:JSON.stringify({type,instanceId:"test-instance"})});
+  assert.equal((await handleNativeDiscord(request,env)).status,403);
+ }
+});
