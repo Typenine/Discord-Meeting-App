@@ -3,9 +3,9 @@ import {DiscordSDK} from "@discord/embedded-app-sdk";
 import "./discordMeeting.css";
 const APP_ID=import.meta.env.VITE_DISCORD_CLIENT_ID || "1467595700689703012";
 const API="/meeting-api/api/discord-native";
-const messages={discord_setup_incomplete:"The commissioner needs to finish the Discord server configuration.",join_evw_activity_first:"Join the EvW voice channel and its running Activity, then retry.",league_members_only:"This Activity is restricted to league members.",session_expired:"Your session expired. Reconnect to Discord.",meeting_expired:"This meeting has expired.",already_voted:"Your vote is already recorded.",host_only:"Only the meeting host can do that."};
-async function request(path,body,token){
-  const r=await fetch(API+path,{method:"POST",cache:"no-store",headers:{"Content-Type":"application/json",...(token?{Authorization:"Bearer "+token}:{})},body:JSON.stringify(body)});
+const messages={discord_setup_incomplete:"The commissioner needs to finish the Discord server configuration.",join_evw_activity_first:"Join the EvW voice channel and its running Activity, then retry.",league_members_only:"This Activity is restricted to league members.",discord_proxy_required:"Discord could not verify this Activity. Reopen it from the authorized voice channel.",meeting_expired:"This meeting has expired.",already_voted:"Your vote is already recorded.",host_only:"Only the meeting host can do that."};
+async function request(path,body,instanceId){
+  const r=await fetch(API+path,{method:"POST",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({...body,instanceId})});
   let data;try{data=await r.json();}catch{throw new Error("Meeting backend is unavailable. Check the Discord URL mapping.");}
   if(!r.ok)throw new Error(messages[data.error]||data.error||"Meeting service unavailable");
   return data;
@@ -29,14 +29,9 @@ export default function DiscordMeeting(){
     version.current=data.state.revision;clock.current=data.state.serverNow-Date.now();setState(data.state);setStatus("Connected");setError("");
   }
   useEffect(()=>{
-    let live=true,pollTimer,refreshTimer,sdk,access,instance,layoutHandler;
+    let live=true,pollTimer,sdk,instance,layoutHandler;
     const run=++generation.current;version.current=-1;session.current=null;setState(null);setError("");setStatus("Connecting to Discord…");
     const alive=()=>live&&generation.current===run;
-    async function refresh(){
-      if(!alive())return;
-      const data=await request("/session",{accessToken:access,instanceId:instance});
-      if(alive())session.current=data.sessionToken;
-    }
     async function poll(){
       if(!alive())return;
       try{if(session.current){const data=await request("/state",{type:"read"},session.current);if(alive())accept(data);}}catch(e){if(alive())setError(e.message);}
@@ -49,24 +44,16 @@ export default function DiscordMeeting(){
         if(!alive())return;
         if(!sdk.guildId||!sdk.instanceId)throw new Error("Open this Activity inside the EvW Discord voice channel.");
         instance=sdk.instanceId;
-        const {code}=await sdk.commands.authorize({client_id:APP_ID,response_type:"code",state:"",prompt:"none",scope:["identify"]});
-        if(!alive())return;
-        const data=await request("/session",{code,instanceId:instance});
-        if(!alive())return;
-        access=data.accessToken;
-        await sdk.commands.authenticate({access_token:access});
-        if(!alive())return;
-        session.current=data.sessionToken;
+        session.current=instance;
         layoutHandler=event=>{if(alive())setLayout(event.layout_mode??0);};
         if(typeof sdk.subscribeToLayoutModeUpdatesCompat==="function"){
           try{await sdk.subscribeToLayoutModeUpdatesCompat(layoutHandler);}catch{/* Responsive width fallback. */}
         }
         setStatus("Joining the meeting…");
         poll();
-        refreshTimer=setInterval(()=>refresh().catch(e=>{if(alive()){session.current=null;setError(e.message);}}),25*60*1000);
       }catch(e){if(alive()){setError(e.message||"Unable to connect to Discord.");setStatus("Not connected");}}
     })();
-    return()=>{live=false;clearTimeout(pollTimer);clearInterval(refreshTimer);session.current=null;access=null;if(sdk&&layoutHandler&&typeof sdk.unsubscribeFromLayoutModeUpdatesCompat==="function"){try{Promise.resolve(sdk.unsubscribeFromLayoutModeUpdatesCompat(layoutHandler)).catch(()=>{});}catch{}}};
+    return()=>{live=false;clearTimeout(pollTimer);session.current=null;if(sdk&&layoutHandler&&typeof sdk.unsubscribeFromLayoutModeUpdatesCompat==="function"){try{Promise.resolve(sdk.unsubscribeFromLayoutModeUpdatesCompat(layoutHandler)).catch(()=>{});}catch{}}};
   },[attempt]);
   async function act(action){
     if(!session.current||busy)return;
