@@ -1,3 +1,4 @@
+import {handleLibraryWeb} from "./meeting-library.mjs";
 import { handleNativeDiscord } from "./native-discord.mjs";
 export { DiscordMeetingRoom } from "./native-discord.mjs";
 // Cloudflare Worker + Durable Object backend for Discord Agenda Activity
@@ -513,6 +514,7 @@ export default {
     const url = new URL(request.url);
     const { pathname } = url;
 
+    if(pathname==="/api/meeting-library")return handleLibraryWeb(request,env);
     // Handle OPTIONS preflight requests for all /api/* endpoints
     if (request.method === "OPTIONS" && pathname.startsWith("/api/")) {
       return withCors(
