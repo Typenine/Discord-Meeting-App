@@ -22,6 +22,12 @@ jobs:
       - run: node --test worker/test/native-discord.test.mjs
       - run: node --check worker/src/index.mjs
       - run: npm ci
+        working-directory: worker
+      - run: node --test worker/test/shared-library-runtime.test.mjs
+      - name: Verify current production meeting connection (read-only)
+        if: github.head_ref == 'verify-shared-meeting-roundtrip'
+        run: node worker/test/deployed-library-smoke.mjs
+      - run: npm ci
         working-directory: client
       - run: npm run build
         working-directory: client
