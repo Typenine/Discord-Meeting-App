@@ -53,7 +53,7 @@ export async function handleLibraryWeb(request,env){
   const raw=await request.text();if(raw.length>600000)throw Error("payload_too_large");
   const action=JSON.parse(raw);
   // Never accept the privileged host flag or record source from a browser.
-  const allowed=["pair","list","get","save","delete","getRecord","deleteRecord","logout","revoke"];
+  const allowed=["pair","beginConnection","connectionStatus","cancelConnection","list","get","save","delete","getRecord","deleteRecord","logout","revoke"];
   if(!allowed.includes(action?.type))throw Error("invalid_action");
   response=await libraryCall(env,{action,token:(request.headers.get("Authorization")||"").replace(/^Bearer /,"")});
  }catch(e){response=error("library_request_failed",400);}
@@ -70,6 +70,36 @@ export async function handleLibraryStorage(storage,body){
   // Browser credentials are persistent until logout or host revocation.
   // Existing numeric expiry entries remain valid; do not invalidate already-paired browsers.
   for(const [k,v] of Object.entries(db.pairs))if(v<=now)delete db.pairs[k];
+  db.connections??={};
+  for(const [k,v] of Object.entries(db.connections))if(v.expiresAt<=now)delete db.connections[k];
+  const label=id=>id.slice(0,6).toUpperCase();
+  if(type==="beginConnection"){
+   if(!session)return error("invalid_connection",400);
+   if(db.sessions[session])return json({connected:true});
+   if(!db.connections[session]&&Object.keys(db.connections).length>=8)return error("connection_limit",429);
+   db.connections[session]??={createdAt:now,expiresAt:now+PAIR_TTL};
+   await tx.put(key,db);return json({connected:false,label:label(session),expiresAt:db.connections[session].expiresAt});
+  }
+  if(type==="connectionStatus"){
+   if(!session)return error("invalid_connection",400);
+   if(db.sessions[session])return json({connected:true});
+   if(!db.connections[session])return error("connection_expired",404);
+   return json({connected:false,label:label(session),expiresAt:db.connections[session].expiresAt});
+  }
+  if(type==="cancelConnection"){
+   if(!session)return error("invalid_connection",400);
+   delete db.connections[session];delete db.sessions[session];await tx.put(key,db);return json({ok:true});
+  }
+  if(["listConnections","approveConnection","rejectConnection"].includes(type)){
+   if(!host)return error("host_only",403);
+   if(type==="listConnections")return json({connections:Object.entries(db.connections).map(([id,v])=>({id,label:label(id),createdAt:v.createdAt,expiresAt:v.expiresAt}))});
+   if(typeof action.id!=="string"||!Object.hasOwn(db.connections,action.id))return error("connection_expired",404);
+   if(type==="approveConnection"){
+    if(Object.keys(db.sessions).length>=8)return error("session_limit",409);
+    db.sessions[action.id]=true;
+   }
+   delete db.connections[action.id];await tx.put(key,db);return json({ok:true});
+  }
   if(type==="createPair"){
    if(!host)return error("host_only",403);
    const code=token();db.pairs={[await hash(code)]:now+PAIR_TTL};await tx.put(key,db);
@@ -110,7 +140,7 @@ export async function handleLibraryStorage(storage,body){
    await tx.put("record:"+action.id,saved);await tx.put(key,db);return json({id:action.id});
   }
   if(type==="logout"){if(session)delete db.sessions[session];await tx.put(key,db);return json({ok:true});}
-  if(type==="revoke"){db.sessions={};db.pairs={};await tx.put(key,db);return json({ok:true});}
+  if(type==="revoke"){db.sessions={};db.pairs={};db.connections={};await tx.put(key,db);return json({ok:true});}
   return error("invalid_action");
  });
 }
