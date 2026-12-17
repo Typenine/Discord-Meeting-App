@@ -1,0 +1,27 @@
+name: Discord Activity checks
+on:
+  push:
+    branches: [discord-verification-policies, discord-native-test-release, main]
+  pull_request:
+    paths:
+      - 'client/**'
+      - 'worker/**'
+      - '.github/workflows/discord-activity-checks.yml'
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test worker/test/native-discord.test.mjs
+      - run: node --check worker/src/index.mjs
+      - run: npm ci
+        working-directory: client
+      - run: npm run build
+        working-directory: client
