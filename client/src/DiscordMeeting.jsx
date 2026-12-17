@@ -61,7 +61,7 @@ export default function DiscordMeeting(){
     try{accept(await request("/state",action,session.current));}catch(e){setError(e.message);}finally{setBusy(false);}
   }
   const compact=viewport.width<560||viewport.height<330||layout===1||layout===2;
-  const wide=viewport.width>=740&&!compact;
+  const wide=viewport.width>=680&&viewport.height>=200;
   const short=viewport.height<220;
   const manage=panel==="manage"&&state?.isHost&&!state.ended;
   const results=panel==="results";
