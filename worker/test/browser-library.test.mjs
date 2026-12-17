@@ -73,8 +73,10 @@ try{
  await page.getByRole("button",{name:"Sign out",exact:true}).click();
  await page.getByRole("heading",{name:"Commissioner sign-in"}).waitFor();
  await page.getByPlaceholder("Enter PIN",{exact:true}).fill("111111");
+ const wrongResponse=page.waitForResponse(r=>r.url().endsWith("/api/meeting-library")&&r.request().postDataJSON()?.type==="signIn");
  await page.getByRole("button",{name:"Sign in",exact:true}).click();
- await page.getByText("Incorrect PIN.",{exact:true}).waitFor();
+ const wrong=await wrongResponse;assert.equal(wrong.status(),401);assert.equal((await wrong.json()).error,"invalid_pin");
+ await page.getByRole("alert").filter({hasText:"Incorrect PIN."}).waitFor();
  await page.getByPlaceholder("Enter PIN",{exact:true}).fill(testPin);
  await page.getByRole("button",{name:"Sign in",exact:true}).click();
  await page.getByRole("button",{name:"New meeting",exact:false}).waitFor();
