@@ -126,3 +126,33 @@ test("direct ballot import requires verified host before external request",async
  const internal=new Request(valid.url,{method:"POST",headers:valid.headers,body:JSON.stringify({type:"appendBallot",instanceId:"test-instance",items:[]})});
  assert.equal((await handleNativeDiscord(internal,env)).status,400);
 });
+
+test("team representatives can change or withdraw the shared vote until close",()=>{
+ const s=state(),a={host:false,member:"a",team:"t2"},b={host:false,member:"b",team:"t2"};
+ applyAction(s,host,{type:"openVote",question:"Motion?",options:["Yes","No","Abstain"]});
+ const voteId=s.vote.id;
+ assert.equal(applyAction(s,a,{type:"setVote",voteId,option:0}),null);
+ assert.equal(publicState(s,b).vote.myVote,0);
+ assert.equal(applyAction(s,b,{type:"setVote",voteId,option:1}),null);
+ assert.equal(publicState(s,a).vote.myVote,1);
+ assert.equal(publicState(s,a).vote.total,1);
+ assert.deepEqual(publicState(s,a).vote.tally,{"0":0,"1":1,"2":0});
+ assert.equal(applyAction(s,a,{type:"setVote",voteId,option:null}),null);
+ assert.equal(publicState(s,b).vote.myVote,null);
+ assert.equal(publicState(s,a).vote.total,0);
+ assert.equal(applyAction(s,b,{type:"setVote",voteId,option:2}),null);
+ assert.equal(applyAction(s,{host:false},{type:"setVote",voteId,option:1}),"select_team_first");
+ assert.equal(applyAction(s,a,{type:"setVote",voteId,option:10}),"invalid_vote");
+ applyAction(s,host,{type:"closeVote"});
+ assert.equal(s.results[0].total,1);
+ assert.deepEqual(s.results[0].tally,{"0":0,"1":0,"2":1});
+ assert.equal(applyAction(s,b,{type:"setVote",voteId,option:null}),"vote_closed");
+ applyAction(s,host,{type:"openVote",question:"Next?",options:["Yes","No"]});
+ assert.equal(applyAction(s,b,{type:"setVote",voteId,option:1}),"vote_closed");
+ assert.equal(publicState(s,b).vote.total,0);
+});
+test("editable voting supports an open poll created before upgrade",()=>{
+ const s=state();s.vote={question:"Legacy?",options:["Yes","No"],ballots:{t2:0}};
+ assert.equal(applyAction(s,member,{type:"setVote",voteId:null,option:null}),null);
+ assert.equal(publicState(s,member).vote.total,0);
+});
