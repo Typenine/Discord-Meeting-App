@@ -32,8 +32,9 @@ async function discordGet(path, token, kind) {
   if (!res.ok) return null;
   return res.json();
 }
+const allowedGuilds = env => String(env.DISCORD_GUILD_IDS || env.DISCORD_GUILD_ID || "").split(",").map(s=>s.trim()).filter(snowflake);
 function configured(env) {
-  return snowflake(env.DISCORD_CLIENT_ID) && snowflake(env.DISCORD_GUILD_ID) && snowflake(env.DISCORD_MEMBER_ROLE_ID) &&
+  return snowflake(env.DISCORD_CLIENT_ID) && allowedGuilds(env).length > 0 && (!env.DISCORD_MEMBER_ROLE_ID || snowflake(env.DISCORD_MEMBER_ROLE_ID)) &&
     !!env.DISCORD_CLIENT_SECRET && !!env.DISCORD_BOT_TOKEN && allowedHosts(env).length > 0;
 }
 async function authorize(body, env) {
@@ -56,11 +57,15 @@ async function authorize(body, env) {
   const user = auth?.user?.id;
   if (auth?.application?.id !== env.DISCORD_CLIENT_ID || !snowflake(user) || !auth.scopes?.includes("identify")) return fail("discord_authorization_failed",401);
   const instance = await discordGet("/applications/"+env.DISCORD_CLIENT_ID+"/activity-instances/"+encodeURIComponent(body.instanceId),env.DISCORD_BOT_TOKEN,"Bot");
-  if (instance?.application_id !== env.DISCORD_CLIENT_ID || instance?.instance_id !== body.instanceId || instance?.location?.guild_id !== env.DISCORD_GUILD_ID || !instance.users?.includes(user)) return fail("join_evw_activity_first",403);
-  const member = await discordGet("/guilds/"+env.DISCORD_GUILD_ID+"/members/"+user,env.DISCORD_BOT_TOKEN,"Bot");
-  if (!member?.roles?.includes(env.DISCORD_MEMBER_ROLE_ID)) return fail("league_members_only",403);
+  if (instance?.application_id !== env.DISCORD_CLIENT_ID || instance?.instance_id !== body.instanceId || !allowedGuilds(env).includes(instance?.location?.guild_id) || !instance.users?.includes(user)) return fail("join_evw_activity_first",403);
+  // A verified active instance proves the participant is in an allowed server.
+  // Optional role gating remains available for the production guild if needed.
+  if (env.DISCORD_MEMBER_ROLE_ID && instance.location.guild_id === env.DISCORD_GUILD_ID) {
+    const member = await discordGet("/guilds/"+instance.location.guild_id+"/members/"+user,env.DISCORD_BOT_TOKEN,"Bot");
+    if (!member?.roles?.includes(env.DISCORD_MEMBER_ROLE_ID)) return fail("league_members_only",403);
+  }
   const k = await key(env);
-  const room = await mac(k,"room:"+body.instanceId);
+  const room = await mac(k,"room:"+instance.location.guild_id+":"+body.instanceId);
   const voter = await mac(k,"voter:"+room+":"+user);
   const claims = {room,voter,host:allowedHosts(env).includes(user),exp:Date.now()+TTL};
   const payload = b64(enc.encode(JSON.stringify(claims)));
