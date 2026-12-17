@@ -61,10 +61,10 @@ export async function handleNativeDiscord(request,env){
     let body=JSON.parse(raw);
     if(!body||typeof body!=="object"||Array.isArray(body)||!roomInstance(body.instanceId))return fail("invalid_activity");
     // Library requests are never served to ordinary Activity participants.
-    if(["libraryList","libraryPair","librarySave","libraryRevoke","libraryLoad","libraryArchive"].includes(body.type)){
+    if(["libraryList","libraryPair","librarySave","libraryRevoke","libraryLoad","libraryArchive","libraryConnections","libraryApprove","libraryReject"].includes(body.type)){
       if(!claims.host)return fail("host_only",403);
-      const actions={libraryList:"list",libraryPair:"createPair",librarySave:"save",libraryRevoke:"revoke"};
-      if(actions[body.type])return await libraryCall(env,{host:true,action:{type:actions[body.type],plan:body.plan}});
+      const actions={libraryList:"list",libraryPair:"createPair",librarySave:"save",libraryRevoke:"revoke",libraryConnections:"listConnections",libraryApprove:"approveConnection",libraryReject:"rejectConnection"};
+      if(actions[body.type])return await libraryCall(env,{host:true,action:{type:actions[body.type],plan:body.plan,id:body.id}});
       if(body.type==="libraryLoad"){
         const response=await libraryCall(env,{host:true,action:{type:"get",id:body.id}});
         if(!response.ok)return response;
