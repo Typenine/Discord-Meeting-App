@@ -1,28 +1,23 @@
-# Discord-native Activity setup and rollout
+# Discord-native meeting Activity: simplified setup
 
-The Discord Activity uses the SDK's existing Discord identity, an actual running Activity instance, and an authorized-server check with optional league-role restriction. No new user accounts are created. Standalone browser rooms remain unchanged except for removing sensitive raw connection and token failure logging.
+This implementation uses Discord's beta proxy authentication. The backend verifies signed Ed25519 headers on each request. No OAuth flow, bot token, member roles, or permanent user accounts are required for native mode.
 
-## Developer Portal
-Application: 1467595700689703012
-1. General Information: publish and enter the public Terms of Service and Privacy Policy URLs after they are live. Complete App Verification. Leave public discovery disabled.
-2. Activities: enable Activities. URL Mappings: retain "/" to discord-meeting-app.vercel.app. Add prefix "/meeting-api" to the **existing Cloudflare Worker hostname** (without https:// or /api). Discord strips this prefix and forwards /api/discord-native/... to the worker.
-3. Bot: use the application's bot token; do not send it in chat or commit it. Install this app in the EvW and test servers using its guild install link. No administrator, message-reading, or privileged Gateway intents are needed for the single-member and Activity Instance REST checks. Do not reset an existing bot token unless necessary.
-4. The EvW and test server IDs are configured in wrangler.toml. No role is required unless the EvW server includes unauthorized guests who should not join meetings.
+## Discord Developer Portal (application 1467595700689703012)
 
-## Cloudflare Worker (existing discord-agenda-activity-worker)
-Settings > Variables and Secrets:
-- DISCORD_GUILD_ID and DISCORD_GUILD_IDS: already configured in wrangler.toml for EvW and its separate test server.
-- DISCORD_MEMBER_ROLE_ID: optional role restriction on the EvW server only. Leave unset for server-only access.
-- DISCORD_BOT_TOKEN: secret, obtained from the app's Bot page.
-- DISCORD_CLIENT_SECRET: existing OAuth client secret; confirm it is configured, never print it.
-- DISCORD_CLIENT_ID and HOST_USER_IDS: existing wrangler configuration. Host ID is checked only against Discord-verified identity. All access checks fail closed if configuration is missing.
+1. General Information: complete verification using the published Terms of Service and Privacy Policy URLs.
+2. General Information: copy the application's **Public Key** (64 hexadecimal characters). This is not a secret. Do not copy a bot token or client secret.
+3. Activities > Settings: enable Proxy Authentication. If the toggle is unavailable, stop and review compatibility before deploying.
+4. Activities > URL Mappings: retain existing frontend mapping and map /meeting-api to the existing Cloudflare worker hostname. Verify the target and path in a live request; do not replace existing mappings blindly.
+5. Keep public discovery disabled if desired. Configure Discord channel/activity permissions separately if only the commissioner should launch the Activity. Server-side host actions remain restricted to the configured host IDs.
 
-The Worker must be deployed with migration v2 (new SQLite-backed Durable Object binding). The client must be deployed to the same production domain. Neither should be promoted until CI passes and required configuration is present.
+## Cloudflare
 
-## Test
-- Launch the Activity in the EvW voice channel; allow Discord's identity consent prompt if shown.
-- Verify another member of the authorized server joins with no username, link or code; participants in other guilds are rejected and meetings on the two allowed servers remain separate.
-- Verify timer start/pause/resume/reset, agenda edit/reorder, voting, results, exports, and reconnect.
-- Verify another member cannot host, duplicate ballots are rejected, and individual ballots are not returned by the API.
-- Check camera visibility with Discord grid/PIP/focus layouts on desktop and mobile. The app cannot set Discord's camera arrangement.
-- Confirm export before the 24-hour room expiry. Native mode does not retain personal profiles or attendance history. Standalone templates and rooms are separate; migration of old templates via import/export requires testing.
+Set DISCORD_PUBLIC_KEY to the public key in the existing Worker configuration. The two server IDs and host ID configuration are already in wrangler.toml. No new private credentials are needed for native mode. Deploy the Worker with its v2 migration before deploying the frontend. The standalone mode and legacy endpoint configuration remain separate.
+
+## Test and limitations
+
+Use the test server first. Check whether the proxy sends valid signed headers to the backend, no account prompts appear, another member can join, unauthorized server requests are rejected, participants cannot edit, duplicate ballots are rejected, and camera/grid mode works. The signed proxy payload identifies the server/channel/user but not the exact Activity instance; the SDK instance ID is a meeting selector scoped to the verified server/channel, not an authentication credential. Native rooms expire after 24 hours. Individual ballot keys are unique per poll and removed at poll close. Export league records before expiry.
+
+Discord documents a 12-hour proxy ticket expiration. The refresh flow requires SDK authentication, so this no-OAuth implementation requires reopening the Activity if the ticket expires. Live verification is required because proxy authentication is beta.
+
+Documentation: https://docs.discord.com/developers/activities/development-guides/multiplayer-experience#validating-proxy-request-headers
