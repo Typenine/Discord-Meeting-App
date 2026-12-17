@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import {Miniflare} from "miniflare";
+import {createLibraryGateway} from "../../api/meeting-library.js";
 
 const root=fileURLToPath(new URL("../../",import.meta.url));
 const SITE="https://discord-meeting-app.vercel.app";
@@ -45,10 +46,26 @@ test("real Worker runtime: browser and signed Activity share plans, meetings and
   const pair=await ok(await activity({type:"libraryPair"}));
   const pairing=await browser({type:"pair",code:pair.code});assert.equal(pairing.headers.get("Access-Control-Allow-Origin"),SITE);
   const {token}=await ok(pairing);assert.equal((await browser({type:"pair",code:pair.code})).status,403);
+  // Exercise the same-origin website gateway against the same real Worker.
+  const gateway=createLibraryGateway((url,init)=>mf.dispatchFetch(origin+new URL(url).pathname,init));
+  async function viaWebsite(action,credential,site=SITE){
+   const req={method:"POST",headers:{origin:site,...(credential?{authorization:"Bearer "+credential}:{})},body:action};
+   let code=200;const headers=new Headers();let result;
+   const res={setHeader:(k,v)=>headers.set(k,v),status(n){code=n;return this;},json(data){result=data;return this;}};
+   await gateway(req,res);
+   return new Response(JSON.stringify(result),{status:code,headers});
+  }
+  assert.equal((await viaWebsite({type:"list"})).status,401);
+  assert.equal((await viaWebsite({type:"list"},token,"https://untrusted.test")).status,403);
+  const gatewayCode=await ok(await activity({type:"libraryPair"}));
+  const browserAuth=await ok(await viaWebsite({type:"pair",code:gatewayCode.code}));
+  assert.equal(browserAuth.expiresAt,null);
+  assert.equal((await viaWebsite({type:"pair",code:gatewayCode.code})).status,403);
+  assert.equal((await viaWebsite({type:"list"},browserAuth.token)).status,200);
   const suggestionId=crypto.randomUUID();
   const initialPlan={title:"Integration verification",date:"2027-02-01",items:[{id:crypto.randomUUID(),title:"Rule proposal",duration:600,notes:"Discussion notes",category:"Rules",suggestionId,onBallot:true,preparedVote:{question:"Advance proposal?",options:["Yes","No","Abstain"]}},{id:crypto.randomUUID(),title:"Closing",duration:120}]};
-  const {plan}=await ok(await browser({type:"save",plan:initialPlan},token));
-  const updated=await ok(await browser({type:"save",plan:{...plan,title:"Revised meeting"}},token));
+  const {plan}=await ok(await viaWebsite({type:"save",plan:initialPlan},browserAuth.token));
+  const updated=await ok(await viaWebsite({type:"save",plan:{...plan,title:"Revised meeting"}},browserAuth.token));
   const listing=await ok(await activity({type:"libraryList"}));
   assert.equal(listing.plans.length,1);assert.equal(listing.plans[0].title,"Revised meeting");assert.equal(listing.plans[0].duration,720);
   assert.equal(listing.plans[0].revision,2);
@@ -76,7 +93,7 @@ test("real Worker runtime: browser and signed Activity share plans, meetings and
   await ok(await activity({type:"disposition",id:loaded.state.agenda[0].id,value:"ballot"}));
   const ended=await ok(await activity({type:"end"}));assert.equal(ended.recordArchived,true,ended.archiveError);
   const browserList=await ok(await browser({type:"list"},token));assert.equal(browserList.records.length,1);
-  const {record}=await ok(await browser({type:"getRecord",id:browserList.records[0].id},token));
+  const {record}=await ok(await viaWebsite({type:"getRecord",id:browserList.records[0].id},browserAuth.token));
   assert.equal(record.source,"test");assert.equal(record.planId,plan.id);assert.equal(record.title,"Revised meeting");
   assert.equal(record.agenda[0].disposition,"ballot");assert.equal(record.results[0].total,1);assert.deepEqual(record.results[0].tally,{0:1,1:0,2:0});
   assert.equal(Object.hasOwn(record.results[0],"ballots"),false);assert.equal(Object.hasOwn(record,"members"),false);
@@ -88,5 +105,6 @@ test("real Worker runtime: browser and signed Activity share plans, meetings and
   const fromActivity=await ok(await browser({type:"get",id:savedFromDiscord.plan.id},token));assert.equal(fromActivity.plan.title,"Created inside Discord");
   await ok(await activity({type:"libraryRevoke"}));
   assert.equal((await browser({type:"list"},token)).status,401);
+  assert.equal((await viaWebsite({type:"list"},browserAuth.token)).status,401);
  }finally{await mf.dispose();}
 });
