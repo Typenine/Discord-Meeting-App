@@ -1,4 +1,5 @@
 import {test} from "node:test";
+import {createHash} from "node:crypto";
 import assert from "node:assert/strict";
 import {applyAction,publicState,handleNativeDiscord,DiscordMeetingRoom,verifyProxy} from "../src/native-discord.mjs";
 const host={host:true,member:"host",team:"t5"},member={host:false,member:"member",team:"t2"},other={host:false,member:"other",team:"t1"};
@@ -188,15 +189,17 @@ function memoryLibrary(){
  const tx={get:async k=>structuredClone(values.get(k)),put:async(k,v)=>values.set(k,structuredClone(v)),delete:async k=>values.delete(k)};
  return {values,storage:{transaction:async fn=>fn(tx)}};
 }
-test("private library pairing is single use and plans are shared with host, revocable and revision checked",async()=>{
- const {storage,values}=memoryLibrary(),call=body=>handleLibraryStorage(storage,body);
+const setupToken="a".repeat(64),setupDigest=createHash("sha256").update(setupToken).digest("hex"),testPin="482631";
+const pinLibrary=storage=>body=>handleLibraryStorage(storage,body,setupDigest);
+test("PIN sign-in shares plans with host and validates revisions",async()=>{
+ const {storage,values}=memoryLibrary(),call=pinLibrary(storage);
  const plan={title:"Annual meeting",date:"2027-02-01",items:[{title:"Opening",duration:300},{title:"Motion",duration:600,preparedVote:{question:"Approve?",options:["Yes","No"]}}]};
  assert.equal((await call({action:{type:"list"}})).status,401);
- assert.equal((await call({action:{type:"createPair"}})).status,403);
- const pair=await (await call({host:true,action:{type:"createPair"}})).json();
- const session=await (await call({action:{type:"pair",code:pair.code}})).json();
- assert.equal((await call({action:{type:"pair",code:pair.code}})).status,403);
- assert.equal(JSON.stringify([...values]).includes(pair.code),false);
+ assert.equal((await call({action:{type:"setupPin",setupToken:"b".repeat(64),pin:testPin}})).status,403);
+ const session=await (await call({action:{type:"setupPin",setupToken,pin:testPin}})).json();
+ assert.equal((await call({action:{type:"setupPin",setupToken,pin:"555555"}})).status,409);
+ assert.equal(JSON.stringify([...values]).includes(setupToken),false);
+ assert.equal(JSON.stringify([...values]).includes(testPin),false);
  assert.equal(JSON.stringify([...values]).includes(session.token),false);
  const saved=await (await call({token:session.token,action:{type:"save",plan}})).json();
  assert.equal(saved.plan.revision,1);
@@ -207,7 +210,7 @@ test("private library pairing is single use and plans are shared with host, revo
  assert.equal(got.plan.items[1].preparedVote.question,"Approve?");
  assert.equal((await call({token:session.token,action:{type:"save",plan:{...saved.plan,revision:0}}})).status,409);
  assert.equal((await call({token:session.token,action:{type:"archive",id:crypto.randomUUID(),record:{}}})).status,403);
- await call({host:true,action:{type:"revoke"}});
+ await call({token:session.token,action:{type:"logout"}});
  assert.equal((await call({token:session.token,action:{type:"list"}})).status,401);
 });
 test("record archive stores aggregate results only, preserves test marker and is idempotent",async()=>{
@@ -235,57 +238,27 @@ test("browser library rejects untrusted origins and cannot inject host access",a
 });
 test("signed ordinary participants cannot list or load the private library",async()=>{
  const {env,req}=await signedFixture();const signed=await req({user_id:"123456789012345690"});
- for(const type of ["libraryList","libraryPair","libraryLoad","librarySave","libraryArchive","libraryRevoke","libraryConnections","libraryApprove","libraryReject"]){
+ for(const type of ["libraryList","libraryLoad","librarySave","libraryArchive"]){
   const request=new Request(signed.url,{method:"POST",headers:signed.headers,body:JSON.stringify({type,instanceId:"test-instance"})});
   assert.equal((await handleNativeDiscord(request,env)).status,403);
  }
 });
 
-test("paired browser remains authorized after a year, including legacy sessions; pairing codes still expire",async()=>{
- const {storage,values}=memoryLibrary();const call=body=>handleLibraryStorage(storage,body);
+test("PIN sign-in remains remembered after a year, with logout and rate limiting",async()=>{
+ const {storage,values}=memoryLibrary(),call=pinLibrary(storage);
  const original=Date.now,now=original();
  try{
   Date.now=()=>now;
-  const first=await (await call({host:true,action:{type:"createPair"}})).json();
-  const {token,expiresAt}=await (await call({action:{type:"pair",code:first.code}})).json();
-  assert.equal(expiresAt,null);
-  // Model a session created before persistent pairing was introduced.
-  const dbKey="private-meeting-library-v1";
-  const db=values.get(dbKey),legacyToken=token;
-  const hash=Object.keys(db.sessions)[0];db.sessions[hash]=now+30*86400000;values.set(dbKey,db);
-  const second=await (await call({host:true,action:{type:"createPair"}})).json();
-  const fresh=await (await call({action:{type:"pair",code:second.code}})).json();
-  const unused=await (await call({host:true,action:{type:"createPair"}})).json();
+  const {token}=await (await call({action:{type:"setupPin",setupToken,pin:testPin}})).json();
   Date.now=()=>now+365*86400000;
-  assert.equal((await call({token:legacyToken,action:{type:"list"}})).status,200);
+  assert.equal((await call({token,action:{type:"list"}})).status,200);
+  await call({token,action:{type:"logout"}});
+  assert.equal((await call({token,action:{type:"list"}})).status,401);
+  for(let i=0;i<5;i++)assert.equal((await call({action:{type:"signIn",pin:"000000"}})).status,401);
+  assert.equal((await call({action:{type:"signIn",pin:testPin}})).status,429);
+  Date.now=()=>now+365*86400000+301000;
+  const fresh=await (await call({action:{type:"signIn",pin:testPin}})).json();
   assert.equal((await call({token:fresh.token,action:{type:"list"}})).status,200);
-  assert.equal((await call({action:{type:"pair",code:unused.code}})).status,403);
-  await call({token:legacyToken,action:{type:"logout"}});
-  assert.equal((await call({token:legacyToken,action:{type:"list"}})).status,401);
-  assert.equal((await call({token:fresh.token,action:{type:"list"}})).status,200);
-  await call({host:true,action:{type:"revoke"}});
-  assert.equal((await call({token:fresh.token,action:{type:"list"}})).status,401);
+  assert.equal((await call({action:{type:"pair",code:"a".repeat(48)}})).status,401);
  }finally{Date.now=original;}
-});
-
-test("browser request requires verified host approval, expires, and can be revoked",async()=>{
- const {storage}=memoryLibrary();const call=body=>handleLibraryStorage(storage,body);
- const first="a".repeat(48),second="b".repeat(48),third="c".repeat(48);
- const begin=await (await call({token:first,action:{type:"beginConnection"}})).json();assert.equal(begin.connected,false);
- assert.equal((await call({token:first,action:{type:"list"}})).status,401);
- assert.equal((await call({token:second,action:{type:"connectionStatus"}})).status,404);
- const {connections}=await (await call({host:true,action:{type:"listConnections"}})).json();
- assert.equal(connections[0].label,begin.label);assert.notEqual(connections[0].id,first);
- assert.equal((await call({token:first,action:{type:"approveConnection",id:connections[0].id}})).status,403);
- await call({host:true,action:{type:"approveConnection",id:connections[0].id}});
- assert.equal((await (await call({token:first,action:{type:"connectionStatus"}})).json()).connected,true);
- assert.equal((await call({token:first,action:{type:"list"}})).status,200);
- await call({token:second,action:{type:"beginConnection"}});
- const pending=await (await call({host:true,action:{type:"listConnections"}})).json();
- await call({host:true,action:{type:"rejectConnection",id:pending.connections[0].id}});
- assert.equal((await call({token:second,action:{type:"connectionStatus"}})).status,404);
- await call({token:third,action:{type:"beginConnection"}});
- const old=Date.now;try{const now=old();Date.now=()=>now+11*60000;assert.equal((await call({token:third,action:{type:"connectionStatus"}})).status,404);}finally{Date.now=old;}
- await call({host:true,action:{type:"revoke"}});
- assert.equal((await call({token:first,action:{type:"list"}})).status,401);
 });
