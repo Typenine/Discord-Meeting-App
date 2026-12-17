@@ -55,8 +55,22 @@ export async function handleNativeDiscord(request,env){
     if(new URL(request.url).pathname!=="/api/discord-native/state")return fail("not_found",404);
     const raw=await request.text();
     if(raw.length>100000)return fail("payload_too_large",413);
-    const body=JSON.parse(raw);
+    let body=JSON.parse(raw);
     if(!body||typeof body!=="object"||Array.isArray(body)||!roomInstance(body.instanceId))return fail("invalid_activity");
+    // Import directly from the member-facing league ballot queue, with host-only access.
+    if(body.type==="appendBallot")return fail("unknown_action",400);
+    if(body.type==="importUpcomingBallot"){
+      if(!claims.host)return fail("host_only",403);
+      try {
+        const headers=new Headers();
+        for(const name of ["X-Signature-Ed25519","X-Signature-Timestamp","X-Discord-Proxy-Payload"])headers.set(name,request.headers.get(name));
+        const response=await fetch("https://east-v-west.com/api/admin/meetings/ballot",{headers,redirect:"error",cache:"no-store",signal:AbortSignal.timeout(15000)});
+        if(!response.ok)return fail("ballot_unavailable",503);
+        const data=await response.json();
+        if(!Array.isArray(data.items))return fail("ballot_unavailable",503);
+        body={type:"appendBallot",instanceId:body.instanceId,items:data.items};
+      }catch{return fail("ballot_unavailable",503);}
+    }
     // The instance ID selects a meeting within a cryptographically verified guild/channel.
     // It is not an authorization credential. The host must create each meeting.
     const room=hex(await crypto.subtle.digest("SHA-256",enc.encode(claims.guild+":"+claims.channel+":"+body.instanceId)));
@@ -129,6 +143,21 @@ export function applyAction(s,claims,a,now=Date.now()) {
       case "delete": {if(!s.agenda.some(i=>i.id===a.id))return "invalid_item";s.agenda=s.agenda.filter(i=>i.id!==a.id);if(s.activeId===a.id){s.activeId=null;s.timer={endsAt:null,remaining:0};if(s.agenda.length)activate(s,s.agenda[0].id);}break;}
       case "move": {const i=s.agenda.findIndex(x=>x.id===a.id),j=i+a.delta;if(i<0||![-1,1].includes(a.delta)||j<0||j>=s.agenda.length)return "invalid_move";[s.agenda[i],s.agenda[j]]=[s.agenda[j],s.agenda[i]];break;}
       case "import": {if(!Array.isArray(a.items)||a.items.length>100||s.vote||s.results.length||s.timer.endsAt!==null)return "invalid_import";const items=a.items.map(cleanItem);if(items.some(i=>!i.title))return "invalid_item";s.agenda=items;s.activeId=null;s.timer={endsAt:null,remaining:0};if(items.length)activate(s,items[0].id);if(str(a.title,200))s.title=str(a.title,200);break;}
+      case "appendBallot": {
+        if(!Array.isArray(a.items))return "invalid_import";
+        const seen=new Set(s.agenda.map(i=>i.suggestionId).filter(Boolean));
+        const items=[];
+        for(const entry of a.items){
+          const item=cleanItem(entry);
+          if(!item.title||!item.suggestionId)return "invalid_import";
+          if(seen.has(item.suggestionId))continue;
+          seen.add(item.suggestionId);items.push(item);
+        }
+        if(s.agenda.length+items.length>100)return "agenda_limit";
+        s.agenda.push(...items);
+        if(!s.activeId&&items.length)activate(s,items[0].id);
+        break;
+      }
       case "activate": if(!activate(s,a.id))return "invalid_item";break;
       case "next": {const i=s.agenda.findIndex(x=>x.id===s.activeId);if(i+1>=s.agenda.length)return "last_item";activate(s,s.agenda[i+1].id);break;}
       case "previous": {const i=s.agenda.findIndex(x=>x.id===s.activeId);if(i<=0)return "first_item";activate(s,s.agenda[i-1].id);break;}
@@ -166,10 +195,11 @@ export class DiscordMeetingRoom {
       const entry=member?s.members?.[member]:null;
       const actor={host:claims.host,member,team:entry?.team??null,isTestServer:claims.guild==="1199011942854049956"};
       if(entry&&now-entry.seenAt>=30000){entry.seenAt=now;dirty=true;}
+      const priorCount=s.agenda.length;
       const error=applyAction(s,actor,action,now);
       if(error)return {error,status:error==="host_only"?403:409};
       if(action.type!=="read"||dirty)await tx.put("meeting",s);
-      return {state:publicState(s,actor,now),expiresAt:s.expiresAt,proxyExpiresAt:claims.expiresAt};
+      return {state:publicState(s,actor,now),expiresAt:s.expiresAt,proxyExpiresAt:claims.expiresAt,...(action.type==='appendBallot'?{importedCount:s.agenda.length-priorCount}:{})};
     });
     if(outcome.error)return fail(outcome.error,outcome.status);
     if(outcome.expiresAt && await this.state.storage.getAlarm() !== outcome.expiresAt) await this.state.storage.setAlarm(outcome.expiresAt);
