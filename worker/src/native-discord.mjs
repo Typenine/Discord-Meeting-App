@@ -1,3 +1,4 @@
+import {TEAMS,teamById} from "../../shared/league-teams.mjs";
 // Discord proxy authentication: no bot token, OAuth flow or persistent member accounts.
 const ROOM_TTL = 24 * 60 * 60 * 1000;
 const enc = new TextEncoder();
@@ -37,6 +38,15 @@ async function voteIdentity(salt,user){
   return hex(await crypto.subtle.sign("HMAC",k,enc.encode(user)));
 }
 export async function handleNativeDiscord(request,env){
+  const logoMatch=new URL(request.url).pathname.match(/^\/api\/discord-native\/logo\/(t\d+)$/);
+  if(request.method==="GET"&&logoMatch){
+    const team=teamById(logoMatch[1]);if(!team)return fail("not_found",404);
+    const logoUrl="https://east-v-west.com/assets/teams/East%20v%20West%20Logos/"+encodeURIComponent(team.logo);
+    try {const response=await fetch(logoUrl,{redirect:"error",cf:{cacheEverything:true,cacheTtl:86400}});
+      if(!response.ok||!response.headers.get("Content-Type")?.startsWith("image/"))return fail("logo_unavailable",502);
+      return new Response(response.body,{headers:{"Content-Type":response.headers.get("Content-Type"),"Cache-Control":"public, max-age=86400","X-Content-Type-Options":"nosniff"}});
+    }catch{return fail("logo_unavailable",502);}
+  }
   if(request.method!=="POST")return fail("method_not_allowed",405);
   if(!configured(env))return fail("discord_setup_incomplete",503);
   const claims=await verifyProxy(request,env);
@@ -55,7 +65,7 @@ export async function handleNativeDiscord(request,env){
   }catch{return fail("meeting_service_unavailable",503);}
 }
 function initial(now) {
-  return {createdAt:now,expiresAt:now+ROOM_TTL,revision:0,title:"EvW League Meeting",agenda:[],activeId:null,timer:{endsAt:null,remaining:0},vote:null,results:[],ended:false};
+  return {createdAt:now,expiresAt:now+ROOM_TTL,revision:0,title:"EvW League Meeting",agenda:[],activeId:null,timer:{endsAt:null,remaining:0},vote:null,results:[],ended:false,memberSalt:crypto.randomUUID()+crypto.randomUUID(),members:{}};
 }
 const duration = x => Number.isFinite(Number(x)) ? Math.min(86400,Math.max(0,Math.floor(Number(x)))) : 0;
 function active(s) {return s.agenda.find(i=>i.id===s.activeId);}
@@ -64,39 +74,61 @@ function activate(s,id) {
   if(!item) return false;
   s.activeId=id;s.timer={endsAt:null,remaining:item.duration};return true;
 }
+const DISPOSITIONS=["pending","ballot","clarify","tabled","discussed"];
+function cleanVote(v){
+  const question=str(v?.question,300),options=Array.isArray(v?.options)?v.options.map(x=>str(x,100)):[];
+  if(!question||options.length<2||options.length>10||options.some(o=>!o)||new Set(options).size!==options.length)return null;
+  return {question,options};
+}
 function cleanItem(item) {
-  return {id:crypto.randomUUID(),title:str(item?.title,200),duration:duration(item?.duration),notes:str(item?.notes,4000),category:str(item?.category,100),onBallot:!!item?.onBallot};
+  const suggestionId=/^[0-9a-f-]{36}$/i.test(item?.suggestionId||"")?item.suggestionId:null;
+  return {id:crypto.randomUUID(),title:str(item?.title,200),duration:duration(item?.duration),notes:str(item?.notes,4000),category:str(item?.category,100),onBallot:!!item?.onBallot,suggestionId,disposition:DISPOSITIONS.includes(item?.disposition)?item.disposition:"pending",preparedVote:cleanVote(item?.preparedVote)};
+}
+const ACTIVE_MS=90000;
+function attendance(s,now){
+  return TEAMS.map(t=>({teamId:t.id,representatives:Object.values(s.members||{}).filter(m=>m.team===t.id&&m.seenAt>now-ACTIVE_MS).length,claimed:Object.values(s.members||{}).filter(m=>m.team===t.id).length,voted:!!s.vote&&Object.hasOwn(s.vote.ballots,t.id)}));
 }
 function aggregate(vote) {
   const tally=Object.fromEntries(vote.options.map((o,i)=>[i,0]));
   for(const option of Object.values(vote.ballots)) if(Object.hasOwn(tally,option)) tally[option]++;
-  return {question:vote.question,options:vote.options,tally,total:Object.keys(vote.ballots).length};
+  return {question:vote.question,options:vote.options,tally,total:Object.keys(vote.ballots).length,agendaId:vote.agendaId??null};
 }
 function closeVote(s) {
   if(s.vote) {s.results.push(aggregate(s.vote));s.vote=null;}
 }
 export function publicState(s,claims,now=Date.now()) {
-  const {vote,...rest}=s;
-  return {...rest,serverNow:now,isHost:claims.host,vote:vote?{...aggregate(vote),myVote:vote.ballots[claims.voter]??null}:null};
+  const {vote,members,memberSalt,...rest}=s;
+  return {...rest,serverNow:now,isHost:claims.host,myTeam:claims.team??null,isTestServer:!!claims.isTestServer,attendance:attendance(s,now),vote:vote?{...aggregate(vote),myVote:vote.ballots[claims.team]??null}:null};
 }
 // A pure reducer. Only per-room pseudonyms for an open vote are stored. Closing a vote
 // discards all individual ballots. No attendance history or names are recorded.
 export function applyAction(s,claims,a,now=Date.now()) {
   if(a.type==="read") return null;
   if(s.ended) return "meeting_ended";
-  if(a.type==="vote") {
+  if(a.type==="selectTeam") {
+    if(!claims.member||!teamById(a.teamId))return "invalid_team";
+    s.members??={};
+    if(s.members[claims.member]?.team===a.teamId)return null;
+    if(s.members[claims.member])return "team_locked";
+    if(Object.values(s.members).filter(m=>m.team===a.teamId).length>=teamById(a.teamId).capacity)return "team_full";
+    s.members[claims.member]={team:a.teamId,seenAt:now};claims.team=a.teamId;
+  } else if(a.type==="vote") {
+    if(!claims.team||!teamById(claims.team))return "select_team_first";
     if(!s.vote || !Number.isInteger(a.option) || a.option<0 || a.option>=s.vote.options.length) return "invalid_vote";
-    if(Object.hasOwn(s.vote.ballots,claims.voter)) return "already_voted";
-    s.vote.ballots[claims.voter]=a.option;
+    if(Object.hasOwn(s.vote.ballots,claims.team)) return "already_voted";
+    s.vote.ballots[claims.team]=a.option;
   } else {
     if(!claims.host) return "host_only";
     switch(a.type) {
+      case "releaseTeam": {if(!teamById(a.teamId)||s.vote)return "cannot_release_team";for(const [key,m] of Object.entries(s.members||{}))if(m.team===a.teamId)delete s.members[key];if(claims.team===a.teamId)claims.team=null;break;}
+      case "resetTeamVote": {if(!s.vote||!teamById(a.teamId))return "invalid_vote";delete s.vote.ballots[a.teamId];break;}
+      case "disposition": {const item=s.agenda.find(i=>i.id===a.id);if(!item||!DISPOSITIONS.includes(a.value))return "invalid_item";item.disposition=a.value;break;}
       case "title": {const title=str(a.title,200);if(!title)return "invalid_title";s.title=title;break;}
       case "add": {const item=cleanItem(a.item);if(!item.title || s.agenda.length>=100)return "invalid_item";s.agenda.push(item);if(!s.activeId)activate(s,item.id);break;}
       case "edit": {const item=s.agenda.find(i=>i.id===a.id),edit=cleanItem(a.item);if(!item||!edit.title)return "invalid_item";Object.assign(item,{...edit,id:item.id});if(item.id===s.activeId && s.timer.endsAt===null)s.timer.remaining=item.duration;break;}
       case "delete": {if(!s.agenda.some(i=>i.id===a.id))return "invalid_item";s.agenda=s.agenda.filter(i=>i.id!==a.id);if(s.activeId===a.id){s.activeId=null;s.timer={endsAt:null,remaining:0};if(s.agenda.length)activate(s,s.agenda[0].id);}break;}
       case "move": {const i=s.agenda.findIndex(x=>x.id===a.id),j=i+a.delta;if(i<0||![-1,1].includes(a.delta)||j<0||j>=s.agenda.length)return "invalid_move";[s.agenda[i],s.agenda[j]]=[s.agenda[j],s.agenda[i]];break;}
-      case "import": {if(!Array.isArray(a.items)||a.items.length>100||s.vote||s.results.length||s.timer.endsAt!==null)return "invalid_import";const items=a.items.map(cleanItem);if(items.some(i=>!i.title))return "invalid_item";s.agenda=items;s.activeId=null;s.timer={endsAt:null,remaining:0};if(items.length)activate(s,items[0].id);break;}
+      case "import": {if(!Array.isArray(a.items)||a.items.length>100||s.vote||s.results.length||s.timer.endsAt!==null)return "invalid_import";const items=a.items.map(cleanItem);if(items.some(i=>!i.title))return "invalid_item";s.agenda=items;s.activeId=null;s.timer={endsAt:null,remaining:0};if(items.length)activate(s,items[0].id);if(str(a.title,200))s.title=str(a.title,200);break;}
       case "activate": if(!activate(s,a.id))return "invalid_item";break;
       case "next": {const i=s.agenda.findIndex(x=>x.id===s.activeId);if(i+1>=s.agenda.length)return "last_item";activate(s,s.agenda[i+1].id);break;}
       case "previous": {const i=s.agenda.findIndex(x=>x.id===s.activeId);if(i<=0)return "first_item";activate(s,s.agenda[i-1].id);break;}
@@ -104,9 +136,9 @@ export function applyAction(s,claims,a,now=Date.now()) {
       case "pause": if(s.timer.endsAt!==null){s.timer.remaining=Math.max(0,Math.ceil((s.timer.endsAt-now)/1000));s.timer.endsAt=null;}break;
       case "reset": s.timer={endsAt:null,remaining:active(s)?.duration||0};break;
       case "extend": if(s.timer.endsAt!==null)s.timer.endsAt+=60000;else s.timer.remaining+=60;break;
-      case "openVote": {const question=str(a.question,300),options=Array.isArray(a.options)?a.options.map(x=>str(x,100)):[];if(s.vote||s.results.length>=100||!question||options.length<2||options.length>10||options.some(o=>!o)||new Set(options).size!==options.length)return "invalid_poll";s.vote={question,options,ballots:{},salt:crypto.randomUUID()+crypto.randomUUID()};break;}
+      case "openVote": {const v=cleanVote(a);if(s.vote||s.results.length>=100||!v)return "invalid_poll";s.vote={...v,ballots:{},agendaId:s.activeId};break;}
       case "closeVote":closeVote(s);break;
-      case "end":closeVote(s);s.timer={endsAt:null,remaining:0};s.ended=true;break;
+      case "end":closeVote(s);s.members={};delete s.memberSalt;claims.team=null;s.timer={endsAt:null,remaining:0};s.ended=true;break;
       default:return "unknown_action";
     }
   }
@@ -125,12 +157,18 @@ export class DiscordMeetingRoom {
         if(!claims.host)return {waiting:true,serverNow:now,isHost:false};
         s=initial(now);await tx.put("meeting",s);
       }
-      // Raw Discord user ID is used only in memory; ballot keys are unique to each poll.
-      const voter=s.vote ? await voteIdentity(s.vote.salt,claims.user) : null;
-      const actor={host:claims.host,voter};
+      // One pseudonym per meeting, never persist the raw Discord user ID.
+      let dirty=false;
+      if(!s.ended&&!s.memberSalt){s.memberSalt=crypto.randomUUID()+crypto.randomUUID();s.members={};dirty=true;}
+      // Legacy polls used per-person ballot keys; do not mix with team votes.
+      if(s.vote&&s.vote.salt){closeVote(s);dirty=true;}
+      const member=s.memberSalt?await voteIdentity(s.memberSalt,claims.user):null;
+      const entry=member?s.members?.[member]:null;
+      const actor={host:claims.host,member,team:entry?.team??null,isTestServer:claims.guild==="1199011942854049956"};
+      if(entry&&now-entry.seenAt>=30000){entry.seenAt=now;dirty=true;}
       const error=applyAction(s,actor,action,now);
       if(error)return {error,status:error==="host_only"?403:409};
-      if(action.type!=="read")await tx.put("meeting",s);
+      if(action.type!=="read"||dirty)await tx.put("meeting",s);
       return {state:publicState(s,actor,now),expiresAt:s.expiresAt,proxyExpiresAt:claims.expiresAt};
     });
     if(outcome.error)return fail(outcome.error,outcome.status);

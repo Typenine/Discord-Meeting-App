@@ -1,8 +1,8 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {applyAction,publicState,handleNativeDiscord,DiscordMeetingRoom,verifyProxy} from "../src/native-discord.mjs";
-const host={host:true,voter:"host"},member={host:false,voter:"member"},other={host:false,voter:"other"};
-function state(){return {createdAt:1,expiresAt:100000,revision:0,title:"Meeting",agenda:[],activeId:null,timer:{endsAt:null,remaining:0},vote:null,results:[],ended:false};}
+const host={host:true,member:"host",team:"t5"},member={host:false,member:"member",team:"t2"},other={host:false,member:"other",team:"t1"};
+function state(){return {createdAt:1,expiresAt:100000,revision:0,title:"Meeting",agenda:[],activeId:null,timer:{endsAt:null,remaining:0},vote:null,results:[],ended:false,members:{},memberSalt:"secret"};}
 test("host permissions enforced and agenda timer synchronized",()=>{
  const s=state();assert.equal(applyAction(s,member,{type:"add",item:{title:"Forbidden",duration:60}}),"host_only");
  assert.equal(applyAction(s,host,{type:"add",item:{title:"Draft",duration:300}}),null);
@@ -18,7 +18,7 @@ test("ballots never exposed to other clients; duplicate votes rejected; close st
  assert.equal(Object.hasOwn(publicState(s,host).vote,"ballots"),false);
  applyAction(s,other,{type:"vote",option:1});applyAction(s,host,{type:"closeVote"});
  assert.equal(s.vote,null);assert.deepEqual(s.results[0].tally,{"0":1,"1":1});
- assert.equal(JSON.stringify(s).includes("member"),false);
+ assert.equal(JSON.stringify(s.results).includes("t2"),false);
 });
 test("meeting end closes vote and prevents further changes",()=>{
  const s=state();applyAction(s,host,{type:"openVote",question:"Pass?",options:["Yes","No"]});applyAction(s,member,{type:"vote",option:0});
@@ -65,4 +65,38 @@ test("room routing is separate between authorized servers",async()=>{
 });
 test("expiry alarm removes stored room data",async()=>{
  let deleted=false;const room=new DiscordMeetingRoom({storage:{deleteAll:async()=>{deleted=true;}}});await room.alarm();assert.equal(deleted,true);
+});
+
+test("two representatives share one team vote, team changes locked",()=>{
+ const s=state(),a={member:"a",host:false},b={member:"b",host:false},c={member:"c",host:false};
+ assert.equal(applyAction(s,a,{type:"selectTeam",teamId:"t2"},1000),null);
+ assert.equal(applyAction(s,b,{type:"selectTeam",teamId:"t2"},1000),null);
+ assert.equal(applyAction(s,c,{type:"selectTeam",teamId:"t2"},1000),"team_full");
+ assert.equal(applyAction(s,a,{type:"selectTeam",teamId:"t1"},1000),"team_locked");
+ assert.equal(publicState(s,a,1000).attendance.find(t=>t.teamId==="t2").representatives,2);
+ assert.equal(publicState(s,a,100000).attendance.find(t=>t.teamId==="t2").representatives,0);
+ assert.equal(Object.hasOwn(publicState(s,a),"members"),false);
+ assert.equal(Object.hasOwn(publicState(s,a),"memberSalt"),false);
+ applyAction(s,host,{type:"openVote",question:"Motion?",options:["Yes","No"]});
+ assert.equal(applyAction(s,c,{type:"vote",option:0}),"select_team_first");
+ assert.equal(applyAction(s,a,{type:"vote",option:0}),null);
+ assert.equal(applyAction(s,b,{type:"vote",option:1}),"already_voted");
+ assert.equal(publicState(s,b).vote.myVote,0);
+ assert.equal(applyAction(s,b,{type:"resetTeamVote",teamId:"t2"}),"host_only");
+ assert.equal(applyAction(s,host,{type:"resetTeamVote",teamId:"t2"}),null);
+ assert.equal(applyAction(s,b,{type:"vote",option:1}),null);
+ assert.equal(applyAction(s,host,{type:"releaseTeam",teamId:"t2"}),"cannot_release_team");
+ applyAction(s,host,{type:"closeVote"});
+ assert.equal(s.results[0].total,1);
+ assert.equal(JSON.stringify(s.results).includes("t2"),false);
+ applyAction(s,host,{type:"end"});
+ assert.deepEqual(s.members,{});assert.equal(s.memberSalt,undefined);
+});
+test("meeting studio imports preserve suggestion ID and prepared question",()=>{
+ const s=state(),id="01234567-89ab-cdef-0123-456789abcdef";
+ assert.equal(applyAction(s,host,{type:"import",title:"Annual meeting",items:[{title:"Motion",duration:300,suggestionId:id,preparedVote:{question:"Approve?",options:["Yes","No"]}}]}),null);
+ assert.equal(s.title,"Annual meeting");assert.equal(s.agenda[0].suggestionId,id);
+ assert.equal(s.agenda[0].preparedVote.question,"Approve?");
+ assert.equal(applyAction(s,host,{type:"disposition",id:s.agenda[0].id,value:"ballot"}),null);
+ assert.equal(s.agenda[0].disposition,"ballot");
 });
