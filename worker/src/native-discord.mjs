@@ -1,3 +1,4 @@
+import {libraryCall,handleLibraryStorage} from "./meeting-library.mjs";
 import {TEAMS,teamById} from "../../shared/league-teams.mjs";
 // Discord proxy authentication: no bot token, OAuth flow or persistent member accounts.
 // Stable production alias, independent of custom-domain DNS/redirects.
@@ -59,6 +60,18 @@ export async function handleNativeDiscord(request,env){
     if(raw.length>100000)return fail("payload_too_large",413);
     let body=JSON.parse(raw);
     if(!body||typeof body!=="object"||Array.isArray(body)||!roomInstance(body.instanceId))return fail("invalid_activity");
+    // Library requests are never served to ordinary Activity participants.
+    if(["libraryList","libraryPair","librarySave","libraryRevoke","libraryLoad","libraryArchive"].includes(body.type)){
+      if(!claims.host)return fail("host_only",403);
+      const actions={libraryList:"list",libraryPair:"createPair",librarySave:"save",libraryRevoke:"revoke"};
+      if(actions[body.type])return libraryCall(env,{host:true,action:{type:actions[body.type],plan:body.plan}});
+      if(body.type==="libraryLoad"){
+        const response=await libraryCall(env,{host:true,action:{type:"get",id:body.id}});
+        if(!response.ok)return response;
+        const {plan}=await response.json();
+        body={type:"loadPlan",instanceId:body.instanceId,plan};
+      }
+    }else if(body.type==="loadPlan")return fail("unknown_action");
     // Import directly from the member-facing league ballot queue, with host-only access.
     if(body.type==="appendBallot")return fail("unknown_action",400);
     if(body.type==="importUpcomingBallot"){
@@ -81,11 +94,18 @@ export async function handleNativeDiscord(request,env){
     // It is not an authorization credential. The host must create each meeting.
     const room=hex(await crypto.subtle.digest("SHA-256",enc.encode(claims.guild+":"+claims.channel+":"+body.instanceId)));
     const stub=env.DISCORD_MEETING_ROOM.get(env.DISCORD_MEETING_ROOM.idFromName(room));
-    return await stub.fetch("https://native.internal/state",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({claims,action:body})});
+    const response=await stub.fetch("https://native.internal/state",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({claims,action:body})});
+    if(response.ok&&claims.host&&(body.type==="end"||body.type==="libraryArchive")){
+      const data=await response.json(),s=data.state;
+      if(!s?.ended)return fail("meeting_not_ended",409);
+      const archive=await libraryCall(env,{host:true,source:claims.guild==="1199011942854049956"?"test":"league",action:{type:"archive",id:s.recordId,record:{title:s.title,agenda:s.agenda,results:s.results,planId:s.planId}}});
+      return reply({...data,recordArchived:archive.ok,archiveError:archive.ok?null:(await archive.json().catch(()=>({}))).error||"archive_failed"});
+    }
+    return response;
   }catch{return fail("meeting_service_unavailable",503);}
 }
 function initial(now) {
-  return {createdAt:now,expiresAt:now+ROOM_TTL,revision:0,title:"EvW League Meeting",agenda:[],activeId:null,timer:{endsAt:null,remaining:0},vote:null,results:[],ended:false,memberSalt:crypto.randomUUID()+crypto.randomUUID(),members:{}};
+  return {createdAt:now,expiresAt:now+ROOM_TTL,revision:0,recordId:crypto.randomUUID(),planId:null,started:false,title:"EvW League Meeting",agenda:[],activeId:null,timer:{endsAt:null,remaining:0},vote:null,results:[],ended:false,memberSalt:crypto.randomUUID()+crypto.randomUUID(),members:{}};
 }
 const duration = x => Number.isFinite(Number(x)) ? Math.min(86400,Math.max(0,Math.floor(Number(x)))) : 0;
 function active(s) {return s.agenda.find(i=>i.id===s.activeId);}
@@ -124,6 +144,7 @@ export function publicState(s,claims,now=Date.now()) {
 // discards all individual ballots. No attendance history or names are recorded.
 export function applyAction(s,claims,a,now=Date.now()) {
   if(a.type==="read") return null;
+  if(a.type==="libraryArchive")return claims.host&&s.ended?null:"meeting_not_ended";
   if(s.ended) return "meeting_ended";
   if(a.type==="selectTeam") {
     if(!claims.member||!teamById(a.teamId))return "invalid_team";
@@ -153,6 +174,7 @@ export function applyAction(s,claims,a,now=Date.now()) {
       case "edit": {const item=s.agenda.find(i=>i.id===a.id),edit=cleanItem(a.item);if(!item||!edit.title)return "invalid_item";Object.assign(item,{...edit,id:item.id});if(item.id===s.activeId && s.timer.endsAt===null)s.timer.remaining=item.duration;break;}
       case "delete": {if(!s.agenda.some(i=>i.id===a.id))return "invalid_item";s.agenda=s.agenda.filter(i=>i.id!==a.id);if(s.activeId===a.id){s.activeId=null;s.timer={endsAt:null,remaining:0};if(s.agenda.length)activate(s,s.agenda[0].id);}break;}
       case "move": {const i=s.agenda.findIndex(x=>x.id===a.id),j=i+a.delta;if(i<0||![-1,1].includes(a.delta)||j<0||j>=s.agenda.length)return "invalid_move";[s.agenda[i],s.agenda[j]]=[s.agenda[j],s.agenda[i]];break;}
+      case "loadPlan": {if(s.started||s.vote||s.results.length||s.timer.endsAt!==null||!a.plan||!Array.isArray(a.plan.items)||a.plan.items.length>100)return "meeting_already_started";const items=a.plan.items.map(cleanItem);if(items.some(i=>!i.title))return "invalid_item";s.title=str(a.plan.title,200);s.planId=a.plan.id;s.agenda=items;s.activeId=null;s.timer={endsAt:null,remaining:0};if(items.length)activate(s,items[0].id);break;}
       case "import": {if(!Array.isArray(a.items)||a.items.length>100||s.vote||s.results.length||s.timer.endsAt!==null)return "invalid_import";const items=a.items.map(cleanItem);if(items.some(i=>!i.title))return "invalid_item";s.agenda=items;s.activeId=null;s.timer={endsAt:null,remaining:0};if(items.length)activate(s,items[0].id);if(str(a.title,200))s.title=str(a.title,200);break;}
       case "appendBallot": {
         if(!Array.isArray(a.items))return "invalid_import";
@@ -172,11 +194,11 @@ export function applyAction(s,claims,a,now=Date.now()) {
       case "activate": if(!activate(s,a.id))return "invalid_item";break;
       case "next": {const i=s.agenda.findIndex(x=>x.id===s.activeId);if(i+1>=s.agenda.length)return "last_item";activate(s,s.agenda[i+1].id);break;}
       case "previous": {const i=s.agenda.findIndex(x=>x.id===s.activeId);if(i<=0)return "first_item";activate(s,s.agenda[i-1].id);break;}
-      case "start": if(s.timer.endsAt===null && s.timer.remaining>0)s.timer.endsAt=now+s.timer.remaining*1000;break;
+      case "start": if(s.timer.endsAt===null && s.timer.remaining>0){s.timer.endsAt=now+s.timer.remaining*1000;s.started=true;}break;
       case "pause": if(s.timer.endsAt!==null){s.timer.remaining=Math.max(0,Math.ceil((s.timer.endsAt-now)/1000));s.timer.endsAt=null;}break;
       case "reset": s.timer={endsAt:null,remaining:active(s)?.duration||0};break;
       case "extend": if(s.timer.endsAt!==null)s.timer.endsAt+=60000;else s.timer.remaining+=60;break;
-      case "openVote": {const v=cleanVote(a);if(s.vote||s.results.length>=100||!v)return "invalid_poll";s.vote={...v,id:crypto.randomUUID(),ballots:{},agendaId:s.activeId};break;}
+      case "openVote": {const v=cleanVote(a);if(s.vote||s.results.length>=100||!v)return "invalid_poll";s.started=true;s.vote={...v,id:crypto.randomUUID(),ballots:{},agendaId:s.activeId};break;}
       case "closeVote":closeVote(s);break;
       case "end":closeVote(s);s.members={};delete s.memberSalt;claims.team=null;s.timer={endsAt:null,remaining:0};s.ended=true;break;
       default:return "unknown_action";
@@ -187,6 +209,7 @@ export function applyAction(s,claims,a,now=Date.now()) {
 export class DiscordMeetingRoom {
   constructor(state) {this.state=state;}
   async fetch(request) {
+    if(new URL(request.url).pathname==="/library")return handleLibraryStorage(this.state.storage,await request.json());
     const {claims,action}=await request.json();
     // Transaction prevents concurrent vote updates from overwriting one another.
     const outcome=await this.state.storage.transaction(async tx=>{
@@ -199,6 +222,7 @@ export class DiscordMeetingRoom {
       }
       // One pseudonym per meeting, never persist the raw Discord user ID.
       let dirty=false;
+      if(!s.recordId){s.recordId=crypto.randomUUID();dirty=true;}
       if(!s.ended&&!s.memberSalt){s.memberSalt=crypto.randomUUID()+crypto.randomUUID();s.members={};dirty=true;}
       // Legacy polls used per-person ballot keys; do not mix with team votes.
       if(s.vote&&s.vote.salt){closeVote(s);dirty=true;}
