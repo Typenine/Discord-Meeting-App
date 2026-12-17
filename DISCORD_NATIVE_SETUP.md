@@ -7,7 +7,7 @@ This implementation uses Discord's beta proxy authentication. The backend verifi
 1. General Information: complete verification using the published Terms of Service and Privacy Policy URLs.
 2. General Information: copy the application's **Public Key** (64 hexadecimal characters). This is not a secret. Do not copy a bot token or client secret.
 3. Activities > Settings: enable Proxy Authentication. If the toggle is unavailable, stop and review compatibility before deploying.
-4. Activities > URL Mappings: retain existing frontend mapping and map /meeting-api to the existing Cloudflare worker hostname. Verify the target and path in a live request; do not replace existing mappings blindly.
+4. Activities > URL Mappings: replace the obsolete temporary tunnels with root / → discord-meeting-app.vercel.app and /meeting-api → discord-agenda-activity-worker.patrickmmcnulty62.workers.dev. Remove both obsolete /api mappings. Verify the target and path in a live request.
 5. Keep public discovery disabled if desired. Configure Discord channel/activity permissions separately if only the commissioner should launch the Activity. Server-side host actions remain restricted to the configured host IDs.
 
 ## Cloudflare
