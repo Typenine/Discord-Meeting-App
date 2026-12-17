@@ -64,7 +64,7 @@ export async function handleNativeDiscord(request,env){
     if(["libraryList","libraryPair","librarySave","libraryRevoke","libraryLoad","libraryArchive"].includes(body.type)){
       if(!claims.host)return fail("host_only",403);
       const actions={libraryList:"list",libraryPair:"createPair",librarySave:"save",libraryRevoke:"revoke"};
-      if(actions[body.type])return libraryCall(env,{host:true,action:{type:actions[body.type],plan:body.plan}});
+      if(actions[body.type])return await libraryCall(env,{host:true,action:{type:actions[body.type],plan:body.plan}});
       if(body.type==="libraryLoad"){
         const response=await libraryCall(env,{host:true,action:{type:"get",id:body.id}});
         if(!response.ok)return response;
@@ -98,8 +98,8 @@ export async function handleNativeDiscord(request,env){
     if(response.ok&&claims.host&&(body.type==="end"||body.type==="libraryArchive")){
       const data=await response.json(),s=data.state;
       if(!s?.ended)return fail("meeting_not_ended",409);
-      const archive=await libraryCall(env,{host:true,source:claims.guild==="1199011942854049956"?"test":"league",action:{type:"archive",id:s.recordId,record:{title:s.title,agenda:s.agenda,results:s.results,planId:s.planId}}});
-      return reply({...data,recordArchived:archive.ok,archiveError:archive.ok?null:(await archive.json().catch(()=>({}))).error||"archive_failed"});
+      try{const archive=await libraryCall(env,{host:true,source:claims.guild==="1199011942854049956"?"test":"league",action:{type:"archive",id:s.recordId,record:{title:s.title,agenda:s.agenda,results:s.results,planId:s.planId}}});
+      return reply({...data,recordArchived:archive.ok,archiveError:archive.ok?null:(await archive.json().catch(()=>({}))).error||"archive_failed"});}catch{return reply({...data,recordArchived:false,archiveError:"archive_failed"});}
     }
     return response;
   }catch{return fail("meeting_service_unavailable",503);}
@@ -175,7 +175,7 @@ export function applyAction(s,claims,a,now=Date.now()) {
       case "delete": {if(!s.agenda.some(i=>i.id===a.id))return "invalid_item";s.agenda=s.agenda.filter(i=>i.id!==a.id);if(s.activeId===a.id){s.activeId=null;s.timer={endsAt:null,remaining:0};if(s.agenda.length)activate(s,s.agenda[0].id);}break;}
       case "move": {const i=s.agenda.findIndex(x=>x.id===a.id),j=i+a.delta;if(i<0||![-1,1].includes(a.delta)||j<0||j>=s.agenda.length)return "invalid_move";[s.agenda[i],s.agenda[j]]=[s.agenda[j],s.agenda[i]];break;}
       case "loadPlan": {if(s.started||s.vote||s.results.length||s.timer.endsAt!==null||!a.plan||!Array.isArray(a.plan.items)||a.plan.items.length>100)return "meeting_already_started";const items=a.plan.items.map(cleanItem);if(items.some(i=>!i.title))return "invalid_item";s.title=str(a.plan.title,200);s.planId=a.plan.id;s.agenda=items;s.activeId=null;s.timer={endsAt:null,remaining:0};if(items.length)activate(s,items[0].id);break;}
-      case "import": {if(!Array.isArray(a.items)||a.items.length>100||s.vote||s.results.length||s.timer.endsAt!==null)return "invalid_import";const items=a.items.map(cleanItem);if(items.some(i=>!i.title))return "invalid_item";s.agenda=items;s.activeId=null;s.timer={endsAt:null,remaining:0};if(items.length)activate(s,items[0].id);if(str(a.title,200))s.title=str(a.title,200);break;}
+      case "import": {if(!Array.isArray(a.items)||a.items.length>100||s.vote||s.results.length||s.timer.endsAt!==null)return "invalid_import";const items=a.items.map(cleanItem);if(items.some(i=>!i.title))return "invalid_item";s.agenda=items;s.planId=null;s.activeId=null;s.timer={endsAt:null,remaining:0};if(items.length)activate(s,items[0].id);if(str(a.title,200))s.title=str(a.title,200);break;}
       case "appendBallot": {
         if(!Array.isArray(a.items))return "invalid_import";
         const seen=new Set(s.agenda.map(i=>i.suggestionId).filter(Boolean));
@@ -223,6 +223,7 @@ export class DiscordMeetingRoom {
       // One pseudonym per meeting, never persist the raw Discord user ID.
       let dirty=false;
       if(!s.recordId){s.recordId=crypto.randomUUID();dirty=true;}
+      if(s.started===undefined){s.started=!!(s.vote||s.results.length||s.timer.endsAt!==null||(active(s)&&s.timer.remaining!==active(s).duration));dirty=true;}
       if(!s.ended&&!s.memberSalt){s.memberSalt=crypto.randomUUID()+crypto.randomUUID();s.members={};dirty=true;}
       // Legacy polls used per-person ballot keys; do not mix with team votes.
       if(s.vote&&s.vote.salt){closeVote(s);dirty=true;}
