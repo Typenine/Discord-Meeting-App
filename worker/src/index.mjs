@@ -1,3 +1,5 @@
+import { handleNativeDiscord } from "./native-discord.mjs";
+export { DiscordMeetingRoom } from "./native-discord.mjs";
 // Cloudflare Worker + Durable Object backend for Discord Agenda Activity
 // Supports both Discord Activity mode and standalone room + hostKey mode
 
@@ -486,12 +488,12 @@ async function handleToken(request, env) {
       return resp;
     }
 
-    console.warn("[/api/token] failure", { status, data });
+    console.warn("[/api/token] failure", { status });
     const errorStatus = discordResp.status === 400 ? 400 : 502;
     const resp = jsonResponse(
       {
         error: "token_exchange_failed",
-        details: { status: discordResp.status, body: data },
+        details: { status: discordResp.status },
       },
       errorStatus,
     );
@@ -536,6 +538,10 @@ export default {
         }),
         request
       );
+    }
+
+    if (pathname.startsWith("/api/discord-native/")) {
+      return withCors(await handleNativeDiscord(request, env), request);
     }
 
     if (pathname === "/api/token" && request.method === "POST") {
@@ -837,7 +843,7 @@ export class MeetingRoom {
       }
 
       if (msg && msg.type === "HELLO") {
-        console.log("[WS HELLO payload]", JSON.stringify(msg, null, 2));
+        // Never log connection payloads (may include credentials and identifiers).
 
         // New structure: { type:"HELLO", roomId, clientId, hostKey?, displayName }
         // Also support old structure for Discord Activity mode
