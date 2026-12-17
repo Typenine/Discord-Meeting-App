@@ -39,8 +39,8 @@ export default function DiscordMeeting(){
     }
     async function poll(){
       if(!alive())return;
-      try{if(session.current)accept(await request("/state",{type:"read"},session.current));}catch(e){if(alive())setError(e.message);}
-      finally{if(alive())pollTimer=setTimeout(poll,document.hidden?5000:2000);}
+      try{if(session.current){const data=await request("/state",{type:"read"},session.current);if(alive())accept(data);}}catch(e){if(alive())setError(e.message);}
+      finally{if(alive())pollTimer=setTimeout(poll,document.hidden?10000:3000);}
     }
     (async()=>{
       try{
