@@ -61,9 +61,9 @@ export async function handleNativeDiscord(request,env){
     let body=JSON.parse(raw);
     if(!body||typeof body!=="object"||Array.isArray(body)||!roomInstance(body.instanceId))return fail("invalid_activity");
     // Library requests are never served to ordinary Activity participants.
-    if(["libraryList","libraryPair","librarySave","libraryRevoke","libraryLoad","libraryArchive","libraryConnections","libraryApprove","libraryReject"].includes(body.type)){
+    if(["libraryList","librarySave","libraryLoad","libraryArchive"].includes(body.type)){
       if(!claims.host)return fail("host_only",403);
-      const actions={libraryList:"list",libraryPair:"createPair",librarySave:"save",libraryRevoke:"revoke",libraryConnections:"listConnections",libraryApprove:"approveConnection",libraryReject:"rejectConnection"};
+      const actions={libraryList:"list",librarySave:"save"};
       if(actions[body.type])return await libraryCall(env,{host:true,action:{type:actions[body.type],plan:body.plan,id:body.id}});
       if(body.type==="libraryLoad"){
         const response=await libraryCall(env,{host:true,action:{type:"get",id:body.id}});
@@ -207,9 +207,9 @@ export function applyAction(s,claims,a,now=Date.now()) {
   s.revision++;return null;
 }
 export class DiscordMeetingRoom {
-  constructor(state) {this.state=state;}
+  constructor(state,env) {this.state=state;this.env=env;}
   async fetch(request) {
-    if(new URL(request.url).pathname==="/library")return handleLibraryStorage(this.state.storage,await request.json());
+    if(new URL(request.url).pathname==="/library")return handleLibraryStorage(this.state.storage,await request.json(),this.env?.MEETING_PIN_SETUP_DIGEST);
     const {claims,action}=await request.json();
     // Transaction prevents concurrent vote updates from overwriting one another.
     const outcome=await this.state.storage.transaction(async tx=>{
