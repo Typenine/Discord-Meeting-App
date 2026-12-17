@@ -112,7 +112,7 @@ function closeVote(s) {
 }
 export function publicState(s,claims,now=Date.now()) {
   const {vote,members,memberSalt,...rest}=s;
-  return {...rest,serverNow:now,isHost:claims.host,myTeam:claims.team??null,isTestServer:!!claims.isTestServer,attendance:attendance(s,now),vote:vote?{...aggregate(vote),myVote:vote.ballots[claims.team]??null}:null};
+  return {...rest,serverNow:now,isHost:claims.host,myTeam:claims.team??null,isTestServer:!!claims.isTestServer,attendance:attendance(s,now),vote:vote?{...aggregate(vote),voteId:vote.id??null,myVote:vote.ballots[claims.team]??null}:null};
 }
 // A pure reducer. Only per-room pseudonyms for an open vote are stored. Closing a vote
 // discards all individual ballots. No attendance history or names are recorded.
@@ -126,6 +126,11 @@ export function applyAction(s,claims,a,now=Date.now()) {
     if(s.members[claims.member])return "team_locked";
     if(Object.values(s.members).filter(m=>m.team===a.teamId).length>=teamById(a.teamId).capacity)return "team_full";
     s.members[claims.member]={team:a.teamId,seenAt:now};claims.team=a.teamId;
+  } else if(a.type==="setVote") {
+    if(!claims.team||!teamById(claims.team))return "select_team_first";
+    if(!s.vote||a.voteId!==(s.vote.id??null))return "vote_closed";
+    if(a.option===null){delete s.vote.ballots[claims.team];}
+    else {if(!Number.isInteger(a.option)||a.option<0||a.option>=s.vote.options.length)return "invalid_vote";s.vote.ballots[claims.team]=a.option;}
   } else if(a.type==="vote") {
     if(!claims.team||!teamById(claims.team))return "select_team_first";
     if(!s.vote || !Number.isInteger(a.option) || a.option<0 || a.option>=s.vote.options.length) return "invalid_vote";
@@ -165,7 +170,7 @@ export function applyAction(s,claims,a,now=Date.now()) {
       case "pause": if(s.timer.endsAt!==null){s.timer.remaining=Math.max(0,Math.ceil((s.timer.endsAt-now)/1000));s.timer.endsAt=null;}break;
       case "reset": s.timer={endsAt:null,remaining:active(s)?.duration||0};break;
       case "extend": if(s.timer.endsAt!==null)s.timer.endsAt+=60000;else s.timer.remaining+=60;break;
-      case "openVote": {const v=cleanVote(a);if(s.vote||s.results.length>=100||!v)return "invalid_poll";s.vote={...v,ballots:{},agendaId:s.activeId};break;}
+      case "openVote": {const v=cleanVote(a);if(s.vote||s.results.length>=100||!v)return "invalid_poll";s.vote={...v,id:crypto.randomUUID(),ballots:{},agendaId:s.activeId};break;}
       case "closeVote":closeVote(s);break;
       case "end":closeVote(s);s.members={};delete s.memberSalt;claims.team=null;s.timer={endsAt:null,remaining:0};s.ended=true;break;
       default:return "unknown_action";
