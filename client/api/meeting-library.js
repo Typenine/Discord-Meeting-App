@@ -1,7 +1,7 @@
 // Same-origin browser gateway. Discord and the website still use the same Worker library.
 const SITE="https://discord-meeting-app.vercel.app";
 const UPSTREAM="https://discord-agenda-activity-worker.patrickmmcnulty62.workers.dev/api/meeting-library";
-const actions=new Set(["pair","list","get","save","delete","getRecord","deleteRecord","logout","revoke"]);
+const actions=new Set(["pair","beginConnection","connectionStatus","cancelConnection","list","get","save","delete","getRecord","deleteRecord","logout","revoke"]);
 export function createLibraryGateway(fetchUpstream=fetch){
  return async function handler(req,res){
   res.setHeader("Cache-Control","private, no-store");
