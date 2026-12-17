@@ -240,3 +240,30 @@ test("signed ordinary participants cannot list or load the private library",asyn
   assert.equal((await handleNativeDiscord(request,env)).status,403);
  }
 });
+
+test("paired browser remains authorized after a year, including legacy sessions; pairing codes still expire",async()=>{
+ const {storage,values}=memoryLibrary();const call=body=>handleLibraryStorage(storage,body);
+ const original=Date.now,now=original();
+ try{
+  Date.now=()=>now;
+  const first=await (await call({host:true,action:{type:"createPair"}})).json();
+  const {token,expiresAt}=await (await call({action:{type:"pair",code:first.code}})).json();
+  assert.equal(expiresAt,null);
+  // Model a session created before persistent pairing was introduced.
+  const dbKey="private-meeting-library-v1";
+  const db=values.get(dbKey),legacyToken=token;
+  const hash=Object.keys(db.sessions)[0];db.sessions[hash]=now+30*86400000;values.set(dbKey,db);
+  const second=await (await call({host:true,action:{type:"createPair"}})).json();
+  const fresh=await (await call({action:{type:"pair",code:second.code}})).json();
+  const unused=await (await call({host:true,action:{type:"createPair"}})).json();
+  Date.now=()=>now+365*86400000;
+  assert.equal((await call({token:legacyToken,action:{type:"list"}})).status,200);
+  assert.equal((await call({token:fresh.token,action:{type:"list"}})).status,200);
+  assert.equal((await call({action:{type:"pair",code:unused.code}})).status,403);
+  await call({token:legacyToken,action:{type:"logout"}});
+  assert.equal((await call({token:legacyToken,action:{type:"list"}})).status,401);
+  assert.equal((await call({token:fresh.token,action:{type:"list"}})).status,200);
+  await call({host:true,action:{type:"revoke"}});
+  assert.equal((await call({token:fresh.token,action:{type:"list"}})).status,401);
+ }finally{Date.now=original;}
+});
