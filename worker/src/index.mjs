@@ -540,8 +540,12 @@ export default {
       );
     }
 
-    if (pathname.startsWith("/api/discord-native/")) {
-      return withCors(await handleNativeDiscord(request, env), request);
+    if (pathname.startsWith("/api/discord-native/") || pathname.startsWith("/meeting-api/api/discord-native/")) {
+      // Support the direct mapped path as well as a proxy that retains its prefix.
+      const nativeUrl = new URL(request.url);
+      nativeUrl.pathname = pathname.replace(/^\/meeting-api/, "");
+      const nativeRequest = pathname === nativeUrl.pathname ? request : new Request(nativeUrl, request);
+      return withCors(await handleNativeDiscord(nativeRequest, env), request);
     }
 
     if (pathname === "/api/token" && request.method === "POST") {
