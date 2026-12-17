@@ -1,5 +1,5 @@
 // Private shared plan library. Browser access is paired once by an authenticated Discord host.
-const TTL=30*86400000, PAIR_TTL=10*60000;
+const PAIR_TTL=10*60000;
 const SITE_ORIGINS=new Set(["https://discord-meeting-app.vercel.app","https://east-v-west.com","https://east-v-west-website.vercel.app"]);
 const token=()=>Array.from(crypto.getRandomValues(new Uint8Array(24)),x=>x.toString(16).padStart(2,"0")).join("");
 const hash=async value=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value))),x=>x.toString(16).padStart(2,"0")).join("");
@@ -67,7 +67,8 @@ export async function handleLibraryStorage(storage,body){
  const session=validToken(sessionToken)?await hash(sessionToken):null;
  return storage.transaction(async tx=>{
   const db=await tx.get(key)||{plans:{},records:{},sessions:{},pairs:{}};
-  for(const [k,v] of Object.entries(db.sessions))if(v<=now)delete db.sessions[k];
+  // Browser credentials are persistent until logout or host revocation.
+  // Existing numeric expiry entries remain valid; do not invalidate already-paired browsers.
   for(const [k,v] of Object.entries(db.pairs))if(v<=now)delete db.pairs[k];
   if(type==="createPair"){
    if(!host)return error("host_only",403);
@@ -77,8 +78,8 @@ export async function handleLibraryStorage(storage,body){
   if(type==="pair"){
    if(!pairing||!db.pairs[pairing])return error("invalid_pairing_code",403);
    if(Object.keys(db.sessions).length>=8)return error("session_limit",409);
-   delete db.pairs[pairing];const credential=token();db.sessions[await hash(credential)]=now+TTL;await tx.put(key,db);
-   return json({token:credential,expiresAt:now+TTL});
+   delete db.pairs[pairing];const credential=token();db.sessions[await hash(credential)]=true;await tx.put(key,db);
+   return json({token:credential,expiresAt:null});
   }
   if(!host&&(!session||!db.sessions[session]))return error("library_sign_in_required",401);
   if(type==="list")return json({plans:Object.values(db.plans).sort((a,b)=>b.updatedAt-a.updatedAt),records:Object.values(db.records).sort((a,b)=>b.completedAt-a.completedAt)});
