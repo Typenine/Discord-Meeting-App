@@ -4,15 +4,23 @@ compatibility_date = "2025-01-01"
 workers_dev = true
 
 [vars]
+DISCORD_PUBLIC_KEY = "b1829b466bfc28331b9f17f3b85f21934aff6f19f2aeeca32266f0953ed9ebd4"
+DISCORD_GUILD_ID = "1060344190095069249"
+DISCORD_GUILD_IDS = "1060344190095069249,1199011942854049956"
 DISCORD_CLIENT_ID = "1467595700689703012"
 DISCORD_REDIRECT_URI = "https://1467595700689703012.discordsays.com"
 HOST_USER_IDS = "319255380074954753"
 
 [durable_objects]
 bindings = [
-  { name = "MEETING_ROOM", class_name = "MeetingRoom" }
+  { name = "MEETING_ROOM", class_name = "MeetingRoom" },
+  { name = "DISCORD_MEETING_ROOM", class_name = "DiscordMeetingRoom" }
 ]
 
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["MeetingRoom"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["DiscordMeetingRoom"]
