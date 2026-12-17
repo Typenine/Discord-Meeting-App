@@ -5,13 +5,15 @@ on:
   pull_request:
     paths:
       - 'client/**'
+      - 'api/**'
+      - 'vercel.json'
       - 'worker/**'
       - '.github/workflows/discord-activity-checks.yml'
 permissions:
   contents: read
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,10 +26,15 @@ jobs:
       - run: npm ci
         working-directory: worker
       - run: node --test worker/test/shared-library-runtime.test.mjs
-      - name: Verify current production meeting connection (read-only)
-        if: github.head_ref == 'verify-shared-meeting-roundtrip'
-        run: node worker/test/deployed-library-smoke.mjs
       - run: npm ci
         working-directory: client
       - run: npm run build
         working-directory: client
+      - run: npm install --no-save --package-lock=false playwright@1.56.1
+        working-directory: worker
+      - run: npx playwright install --with-deps chromium
+        working-directory: worker
+      - run: node worker/test/browser-library.test.mjs
+      - name: Verify deployed website gateway in Chromium
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: node worker/test/deployed-library-browser.mjs
