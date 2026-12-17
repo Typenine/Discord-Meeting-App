@@ -106,3 +106,8 @@ html:has(.dm), body:has(.dm), body:has(.dm) #root {
 .dm.compact .dm-team-grid {grid-template-columns:repeat(auto-fit,minmax(82px,1fr));gap:4px}
 .dm.compact .dm-team-logo {width:28px;height:28px}
 .dm.compact .dm-team-select {min-height:60px}
+
+.dm .dm-vote button.dm-vote-selected {background:#5865f2;color:#fff;outline:2px solid #a5b4fc;outline-offset:-2px}
+.dm .dm-vote-hint {color:#b5bac1;font-size:11px;margin:5px 0}
+.dm .dm-record-panel {grid-column:1/-1;min-width:0}
+.dm .dm-record-panel textarea {font:11px/1.4 monospace;resize:vertical;min-height:100px}
