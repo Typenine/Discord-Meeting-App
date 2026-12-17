@@ -1,5 +1,7 @@
 import {TEAMS,teamById} from "../../shared/league-teams.mjs";
 // Discord proxy authentication: no bot token, OAuth flow or persistent member accounts.
+// Stable production alias, independent of custom-domain DNS/redirects.
+const LEAGUE_ORIGIN = "https://east-v-west-website.vercel.app";
 const ROOM_TTL = 24 * 60 * 60 * 1000;
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -41,7 +43,7 @@ export async function handleNativeDiscord(request,env){
   const logoMatch=new URL(request.url).pathname.match(/^\/api\/discord-native\/logo\/(t\d+)$/);
   if(request.method==="GET"&&logoMatch){
     const team=teamById(logoMatch[1]);if(!team)return fail("not_found",404);
-    const logoUrl="https://east-v-west.com/assets/teams/East%20v%20West%20Logos/"+encodeURIComponent(team.logo);
+    const logoUrl=LEAGUE_ORIGIN+"/assets/teams/East%20v%20West%20Logos/"+encodeURIComponent(team.logo);
     try {const response=await fetch(logoUrl,{redirect:"error",cf:{cacheEverything:true,cacheTtl:86400}});
       if(!response.ok||!response.headers.get("Content-Type")?.startsWith("image/"))return fail("logo_unavailable",502);
       return new Response(response.body,{headers:{"Content-Type":response.headers.get("Content-Type"),"Cache-Control":"public, max-age=86400","X-Content-Type-Options":"nosniff"}});
@@ -64,12 +66,16 @@ export async function handleNativeDiscord(request,env){
       try {
         const headers=new Headers();
         for(const name of ["X-Signature-Ed25519","X-Signature-Timestamp","X-Discord-Proxy-Payload"])headers.set(name,request.headers.get(name));
-        const response=await fetch("https://east-v-west.com/api/admin/meetings/ballot",{headers,redirect:"error",cache:"no-store",signal:AbortSignal.timeout(15000)});
-        if(!response.ok)return fail("ballot_unavailable",503);
+        headers.set("Cache-Control","no-cache");
+        const response=await fetch(LEAGUE_ORIGIN+"/api/admin/meetings/ballot",{headers,redirect:"manual",signal:AbortSignal.timeout(15000)});
+        if(response.status===401||response.status===403)return fail("ballot_auth_failed",503);
+        if(response.status>=300&&response.status<400)return fail("ballot_redirected",503);
+        if(response.status===404)return fail("ballot_endpoint_missing",503);
+        if(!response.ok)return fail("ballot_website_error",503);
         const data=await response.json();
-        if(!Array.isArray(data.items))return fail("ballot_unavailable",503);
+        if(!Array.isArray(data.items))return fail("ballot_invalid_response",503);
         body={type:"appendBallot",instanceId:body.instanceId,items:data.items};
-      }catch{return fail("ballot_unavailable",503);}
+      }catch{return fail("ballot_network_error",503);}
     }
     // The instance ID selects a meeting within a cryptographically verified guild/channel.
     // It is not an authorization credential. The host must create each meeting.

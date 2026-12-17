@@ -156,3 +156,28 @@ test("editable voting supports an open poll created before upgrade",()=>{
  assert.equal(applyAction(s,member,{type:"setVote",voteId:null,option:null}),null);
  assert.equal(publicState(s,member).vote.total,0);
 });
+
+test("ballot bridge reaches stable website origin and preserves verified host headers", async()=>{
+ const {env,req}=await signedFixture();
+ const signed=await req();
+ const makeRequest=()=>new Request(signed.url,{method:"POST",headers:signed.headers,body:JSON.stringify({type:"importUpcomingBallot",instanceId:"test-instance"})});
+ let action;
+ env.DISCORD_MEETING_ROOM={idFromName:name=>name,get:()=>({fetch:async(_url,init)=>{action=JSON.parse(init.body).action;return new Response(JSON.stringify({importedCount:1}));}})};
+ const original=globalThis.fetch;
+ try{
+   globalThis.fetch=async(url,init)=>{
+     assert.equal(url,"https://east-v-west-website.vercel.app/api/admin/meetings/ballot");
+     assert.equal(init.headers.get("X-Discord-Proxy-Payload"),signed.headers.get("X-Discord-Proxy-Payload"));
+     assert.equal(init.headers.get("X-Signature-Ed25519"),signed.headers.get("X-Signature-Ed25519"));
+     assert.equal(init.redirect,"manual");
+     return Response.json({items:[{title:"Proposal",suggestionId:"01234567-89ab-cdef-0123-456789abcdef"}]});
+   };
+   assert.equal((await handleNativeDiscord(makeRequest(),env)).status,200);
+   assert.equal(action.type,"appendBallot");assert.equal(action.items.length,1);
+   for(const [status,error] of [[403,"ballot_auth_failed"],[302,"ballot_redirected"],[404,"ballot_endpoint_missing"],[503,"ballot_website_error"]]){
+     globalThis.fetch=async()=>new Response(null,{status});
+     const result=await handleNativeDiscord(makeRequest(),env);
+     assert.equal((await result.json()).error,error);
+   }
+ }finally{globalThis.fetch=original;}
+});
