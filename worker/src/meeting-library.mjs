@@ -24,6 +24,7 @@ export function cleanPlanItem(item){
 export function cleanPlan(plan){
  if(!plan||!text(plan.title,200)||!Array.isArray(plan.items)||plan.items.length>100)throw Error("invalid_plan");
  const items=plan.items.map(cleanPlanItem);
+ if(JSON.stringify(items).length>100000)throw Error("plan_size_limit");
  if(new Set(items.map(i=>i.id)).size!==items.length)throw Error("duplicate_item");
  return {title:text(plan.title,200),date:/^\d{4}-\d{2}-\d{2}$/.test(plan.date||"")?plan.date:"",items};
 }
@@ -80,32 +81,32 @@ export async function handleLibraryStorage(storage,body){
    return json({token:credential,expiresAt:now+TTL});
   }
   if(!host&&(!session||!db.sessions[session]))return error("library_sign_in_required",401);
-  if(type==="list")return json({plans:Object.values(db.plans).map(({items,...p})=>({...p,itemCount:items.length,duration:items.reduce((a,i)=>a+i.duration,0)})).sort((a,b)=>b.updatedAt-a.updatedAt),records:Object.values(db.records).map(({agenda,results,...r})=>({...r,itemCount:agenda.length,voteCount:results.length})).sort((a,b)=>b.completedAt-a.completedAt)});
-  if(type==="get"){const plan=uuid(action.id)?db.plans[action.id]:null;return plan?json({plan}):error("not_found",404);}
-  if(type==="getRecord"){const record=uuid(action.id)?db.records[action.id]:null;return record?json({record}):error("not_found",404);}
+  if(type==="list")return json({plans:Object.values(db.plans).sort((a,b)=>b.updatedAt-a.updatedAt),records:Object.values(db.records).sort((a,b)=>b.completedAt-a.completedAt)});
+  if(type==="get"){const plan=uuid(action.id)&&db.plans[action.id]?await tx.get("plan:"+action.id):null;return plan?json({plan}):error("not_found",404);}
+  if(type==="getRecord"){const record=uuid(action.id)&&db.records[action.id]?await tx.get("record:"+action.id):null;return record?json({record}):error("not_found",404);}
   if(type==="save"){
    let plan;try{plan=cleanPlan(action.plan);}catch(e){return error(e.message);}
    const existing=uuid(action.plan.id)?db.plans[action.plan.id]:null;
    if(action.plan.id&&!existing)return error("not_found",404);
    if(existing&&action.plan.revision!==existing.revision)return error("plan_conflict",409);
    if(!existing&&Object.keys(db.plans).length>=50)return error("plan_limit",409);
-   const id=existing?.id||crypto.randomUUID();db.plans[id]={...plan,id,revision:(existing?.revision||0)+1,createdAt:existing?.createdAt||now,updatedAt:now};
-   if(JSON.stringify(db.plans).length>2500000)return error("library_size_limit",409);
-   await tx.put(key,db);return json({plan:db.plans[id]});
+   const id=existing?.id||crypto.randomUUID(),saved={...plan,id,revision:(existing?.revision||0)+1,createdAt:existing?.createdAt||now,updatedAt:now};
+   const {items,...meta}=saved;db.plans[id]={...meta,itemCount:items.length,duration:items.reduce((a,i)=>a+i.duration,0)};
+   await tx.put("plan:"+id,saved);await tx.put(key,db);return json({plan:saved});
   }
   if(type==="delete"||type==="deleteRecord"){
    const collection=type==="delete"?db.plans:db.records;
    if(!uuid(action.id)||!collection[action.id])return error("not_found",404);
-   delete collection[action.id];await tx.put(key,db);return json({ok:true});
+   delete collection[action.id];await tx.delete((type==="delete"?"plan:":"record:")+action.id);await tx.put(key,db);return json({ok:true});
   }
   if(type==="archive"){
    if(!host||!uuid(action.id))return error("host_only",403);
    if(db.records[action.id])return json({id:action.id,alreadySaved:true});
    if(Object.keys(db.records).length>=50)return error("record_limit",409);
    let record;try{record=cleanRecord(action.record,source==="test"?"test":"league");}catch(e){return error(e.message);}
-   db.records[action.id]={...record,id:action.id};
-   if(JSON.stringify(db.records).length>2500000)return error("library_size_limit",409);
-   await tx.put(key,db);return json({id:action.id});
+   const saved={...record,id:action.id};if(JSON.stringify(saved).length>120000)return error("record_size_limit",409);
+   const {agenda,results,...meta}=saved;db.records[action.id]={...meta,itemCount:agenda.length,voteCount:results.length};
+   await tx.put("record:"+action.id,saved);await tx.put(key,db);return json({id:action.id});
   }
   if(type==="logout"){if(session)delete db.sessions[session];await tx.put(key,db);return json({ok:true});}
   if(type==="revoke"){db.sessions={};db.pairs={};await tx.put(key,db);return json({ok:true});}
