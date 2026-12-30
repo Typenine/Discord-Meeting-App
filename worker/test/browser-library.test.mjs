@@ -28,7 +28,7 @@ const server=createServer(async(req,res)=>{
   if(path==="/api/meeting-library"){
    assert.equal(req.headers.origin,local);
    let body="";for await(const chunk of req)body+=chunk;
-   await gateway({method:req.method,headers:{...req.headers,origin:SITE},body},{setHeader:(k,v)=>res.setHeader(k,v),status(n){res.statusCode=n;return this;},json(data){res.end(JSON.stringify(data));return this;}});
+   await gateway({method:req.method,headers:req.headers,body},{setHeader:(k,v)=>res.setHeader(k,v),status(n){res.statusCode=n;return this;},json(data){res.end(JSON.stringify(data));return this;}});
    return;
   }
   const filename=resolve(dist,path==="/"?"index.html":"."+path);
