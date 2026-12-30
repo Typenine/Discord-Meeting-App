@@ -48,8 +48,8 @@ test("real Worker runtime: browser and signed Activity share plans, meetings and
   assert.equal((await browser({type:"setupPin",setupToken,pin:testPin})).status,409);
   // Exercise the same-origin website gateway against the same real Worker.
   const gateway=createLibraryGateway((url,init)=>mf.dispatchFetch(origin+new URL(url).pathname,init));
-  async function viaWebsite(action,credential,site=SITE){
-   const req={method:"POST",headers:{origin:site,...(credential?{authorization:"Bearer "+credential}:{})},body:action};
+  async function viaWebsite(action,credential,site=SITE,extra={}){
+   const req={method:"POST",headers:{origin:site,host:new URL(SITE).host,"content-type":"application/json",...(credential?{authorization:"Bearer "+credential}:{}),...extra},body:action};
    let code=200;const headers=new Headers();let result;
    const res={setHeader:(k,v)=>headers.set(k,v),status(n){code=n;return this;},json(data){result=data;return this;}};
    await gateway(req,res);
@@ -57,6 +57,18 @@ test("real Worker runtime: browser and signed Activity share plans, meetings and
   }
   assert.equal((await viaWebsite({type:"list"})).status,401);
   assert.equal((await viaWebsite({type:"list"},token,"https://untrusted.test")).status,403);
+  // Vercel aliases, privacy-stripped origins and same-origin fetch metadata
+  // must reach PIN verification rather than being rejected at the gateway.
+  const alias="https://discord-meeting-app-typenines-projects.vercel.app";
+  const aliasAuth=await ok(await viaWebsite({type:"signIn",pin:testPin},null,alias,{host:new URL(alias).host}));
+  await ok(await viaWebsite({type:"logout"},aliasAuth.token,alias,{host:new URL(alias).host}));
+  const privateAuth=await ok(await viaWebsite({type:"signIn",pin:testPin},null,"null",{"sec-fetch-site":"same-origin"}));
+  await ok(await viaWebsite({type:"logout"},privateAuth.token,"null",{"sec-fetch-site":"same-origin"}));
+  assert.equal((await viaWebsite({type:"authStatus"},null,undefined,{origin:undefined})).status,200);
+  assert.equal((await viaWebsite({type:"authStatus"},null,alias,{"sec-fetch-site":"same-origin"})).status,200);
+  assert.equal((await viaWebsite({type:"authStatus"},null,SITE,{"sec-fetch-site":"cross-site"})).status,403);
+  assert.equal((await viaWebsite({type:"authStatus"},null,"null",{"sec-fetch-site":"cross-site"})).status,403);
+  assert.equal((await viaWebsite({type:"authStatus"},null,undefined,{"content-type":"text/plain"})).status,415);
   const browserAuth=await ok(await viaWebsite({type:"signIn",pin:testPin}));
   assert.equal((await viaWebsite({type:"list"},browserAuth.token)).status,200);
   const suggestionId=crypto.randomUUID();
