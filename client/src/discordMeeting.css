@@ -111,3 +111,13 @@ html:has(.dm), body:has(.dm), body:has(.dm) #root {
 .dm .dm-vote-hint {color:#b5bac1;font-size:11px;margin:5px 0}
 .dm .dm-record-panel {grid-column:1/-1;min-width:0}
 .dm .dm-record-panel textarea {font:11px/1.4 monospace;resize:vertical;min-height:100px}
+
+/* Each attendee opens proposal details locally; the shared meeting state is unchanged. */
+.dm .dm-agenda-details {min-width:0}
+.dm .dm-agenda-details summary {list-style:none; cursor:pointer; border-radius:4px; padding-block:3px; min-height:28px}
+.dm .dm-agenda-details summary::-webkit-details-marker {display:none}
+.dm .dm-agenda-details summary:hover {background:#ffffff0a}
+.dm .dm-agenda-details summary:focus-visible {outline:2px solid #9fa8ff; outline-offset:2px}
+.dm .dm-agenda-chevron {width:7px; height:7px; margin:0 3px 0 2px; border-right:2px solid #b5bac1; border-bottom:2px solid #b5bac1; transform:rotate(-45deg); flex:none}
+.dm .dm-agenda-details[open] .dm-agenda-chevron {transform:rotate(45deg)}
+.dm .dm-agenda-info {padding:3px 0 3px 17px}
