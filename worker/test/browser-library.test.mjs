@@ -56,12 +56,27 @@ try{
  await page.getByPlaceholder("2027 Annual League Meeting").fill("Browser verification");
  await page.getByRole("button",{name:"+ Add item",exact:true}).click();
  await page.getByPlaceholder("Discussion topic").fill("Opening discussion");
+ // A real popup with a mocked league page verifies the production URL and cross-origin handoff.
+ const ballotUrl="https://east-v-west-website.vercel.app/admin/meetings/ballot-import";
+ await context.route(ballotUrl,route=>route.fulfill({contentType:"text/html",body:'<button id="send">Send proposals</button>'}));
+ const popupPromise=page.waitForEvent("popup");
+ await page.getByRole("button",{name:"Import league ballot",exact:true}).click();
+ const ballotPopup=await popupPromise;
+ await ballotPopup.waitForURL(ballotUrl);
+ await ballotPopup.getByRole("button",{name:"Send proposals"}).waitFor();
+ await ballotPopup.evaluate(origin=>{document.querySelector("#send").onclick=()=>window.opener.postMessage({type:"evw-ballot-items",items:[{title:"Example league proposal",suggestionId:"8afe6aa7-8bbe-44ea-b86f-bbb12e7adba3",notes:"Test ballot",category:"Rules"}]},origin);},local);
+ await ballotPopup.getByRole("button",{name:"Send proposals"}).click();
+ await page.getByRole("heading",{name:"Upcoming ballot proposals"}).waitFor();
+ await page.getByRole("button",{name:"Add 1 selected",exact:true}).click();
+ assert.equal(await page.getByRole("textbox",{name:"Agenda item title"}).nth(1).inputValue(),"Example league proposal");
+
  await page.getByRole("button",{name:"Save meeting",exact:true}).click();
  await page.getByText("Meeting saved. Select its title in Discord",{exact:false}).waitFor();
  const {plans}=await activity({type:"libraryList"});
  assert.equal(plans.length,1);assert.equal(plans[0].title,"Browser verification");
  const loaded=await activity({type:"libraryLoad",id:plans[0].id});
  assert.equal(loaded.state.agenda[0].title,"Opening discussion");
+ assert.equal(loaded.state.agenda[1].title,"Example league proposal");
  await activity({type:"openVote",question:"Proceed?",options:["Yes","No"]});
  await activity({type:"closeVote"});
  const ended=await activity({type:"end"});assert.equal(ended.recordArchived,true);
