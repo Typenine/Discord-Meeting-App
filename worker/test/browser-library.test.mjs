@@ -85,18 +85,27 @@ try{
  await page.getByRole("button",{name:/Browser verification/}).click();
  await page.getByText("Proceed?",{exact:true}).waitFor();
  // Sign out, then sign in using only the PIN, without any Discord connection.
+ // An unavailable preliminary status check must never block normal PIN verification.
+ await page.route("**/api/meeting-library",route=>{
+   if(route.request().postDataJSON()?.type==="authStatus")return route.fulfill({status:503,contentType:"application/json",body:JSON.stringify({error:"library_connection_failed"})});
+   return route.fallback();
+ });
  await page.getByRole("button",{name:"Sign out",exact:true}).click();
  await page.getByRole("heading",{name:"Commissioner sign-in"}).waitFor();
+ await page.getByRole("alert").filter({hasText:"The meeting service is unavailable."}).waitFor();
+ assert.equal(await page.getByRole("button",{name:"Sign in",exact:true}).isEnabled(),true);
  await page.getByPlaceholder("Enter PIN",{exact:true}).fill("111111");
  const wrongResponse=page.waitForResponse(r=>r.url().endsWith("/api/meeting-library")&&r.request().postDataJSON()?.type==="signIn");
  await page.getByRole("button",{name:"Sign in",exact:true}).click();
  const wrong=await wrongResponse;assert.equal(wrong.status(),401);assert.equal((await wrong.json()).error,"invalid_pin");
  await page.getByRole("alert").filter({hasText:"Incorrect PIN."}).waitFor();
- await page.getByPlaceholder("Enter PIN",{exact:true}).fill(testPin);
+ // Simulate browser/password-manager autofill which updates the DOM without a React input event.
+ await page.evaluate(value=>{document.querySelector('input[name="pin"]').value=value;},testPin);
+ assert.equal(await page.getByRole("button",{name:"Sign in",exact:true}).isEnabled(),true);
  await page.getByRole("button",{name:"Sign in",exact:true}).click();
  await page.getByRole("button",{name:"New meeting",exact:false}).waitFor();
  await page.reload();await page.getByRole("button",{name:"New meeting",exact:false}).waitFor();
  assert.match(await page.evaluate(()=>localStorage.getItem("evw-private-library-v1")),/^[a-f0-9]{48}$/);
- console.log("Chromium verified independent PIN setup and sign-in, remembered access, shared agenda and archived vote record.");
+ console.log("Chromium verified PIN setup and sign-in (including autofill and a failed status check), remembered access, shared agenda and archived vote record.");
 
 }finally{await context?.close();await browser?.close();await new Promise(r=>server.close(r));await mf.dispose();}
