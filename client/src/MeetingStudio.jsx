@@ -5,7 +5,8 @@ import "./meetingStudio.css";
 const API="/api/meeting-library";
 const TOKEN_KEY="evw-private-library-v1";
 const EVW_ORIGINS=["https://east-v-west.com","https://east-v-west-website.vercel.app"];
-const EVW=EVW_ORIGINS[0];
+// Use the stable Vercel production URL; the custom domain may not resolve.
+const EVW="https://east-v-west-website.vercel.app";
 const blankItem=(title="")=>({id:crypto.randomUUID(),title,duration:300,category:"General",notes:"",suggestionId:null,onBallot:false,disposition:"pending",preparedVote:null});
 const blank=()=>({title:"",date:"",items:[]});
 const fmt=n=>Math.floor(n/3600)+"h "+Math.floor(n%3600/60)+"m";
